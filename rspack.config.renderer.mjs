@@ -7,14 +7,16 @@ import { rspack } from '@rspack/core';
 import ReactRefreshRspackPlugin from '@rspack/plugin-react-refresh';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const isDev = process.argv.includes('serve') || process.env.NODE_ENV === 'development';
 
 /** @type {import('@rspack/core').Configuration} */
 export default {
-  cache: false,
+  cache: isDev,
+  mode: isDev ? 'development' : 'production',
   target: 'web',
   // Tauri 切换 TUN 时需要立即加载配置生成模块，不能等待懒编译的热更新回调。
   lazyCompilation: false,
-  experiments: { css: true ,cache: {type: 'memory'}},
+  experiments: { css: true, cache: isDev ? { type: 'memory' } : false },
   entry: './src/main.tsx',
   output: {
     path: path.join(__dirname, 'dist'),
@@ -39,8 +41,8 @@ export default {
               transform: {
                 react: {
                   runtime: 'automatic',
-                  development: true,
-                  refresh: true,
+                  development: isDev,
+                  refresh: isDev,
                 },
               },
             },
@@ -67,10 +69,10 @@ export default {
     new rspack.DefinePlugin({
       'process.env.GEMINI_API_KEY': JSON.stringify(process.env.GEMINI_API_KEY),
       'process.env.BASE_URL': JSON.stringify('/'),
-      'process.env.NODE_ENV': JSON.stringify('development'),
+      'process.env.NODE_ENV': JSON.stringify(isDev ? 'development' : 'production'),
     }),
-    new ReactRefreshRspackPlugin(),
-  ],
+    isDev && new ReactRefreshRspackPlugin(),
+  ].filter(Boolean),
   devServer: {
     port: 5173,
     hot: process.env.DISABLE_HMR !== 'true',
@@ -78,5 +80,5 @@ export default {
       overlay: false,
     },
   },
-  devtool: 'eval-cheap-module-source-map',
+  devtool: isDev ? 'eval-cheap-module-source-map' : false,
 };

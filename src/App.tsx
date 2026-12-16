@@ -1,14 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, useState, useEffect } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { Dashboard } from './pages/Dashboard';
-import { Proxies } from './pages/Proxies';
-import { Profiles } from './pages/Profiles';
-import { Policies } from './pages/Policies';
-import { DnsPolicies } from './pages/DnsPolicies';
-import { Logs } from './pages/Logs';
-import { Connections } from './pages/Connections';
-import { Settings } from './pages/Settings';
-import { RuleProviders } from './pages/RuleProviders';
 import { ApiProvider } from './contexts/ApiContext';
 import { CoreStatusProvider } from './contexts/CoreStatusContext';
 import { ThemeProvider } from './contexts/ThemeContext';
@@ -92,19 +84,25 @@ function ConfigLoaderOverlay() {
   );
 }
 
-// 使用 React.memo 缓存页面组件，避免不必要的重渲染
+// 首屏只加载仪表盘，其余页面按需加载以降低启动内存占用
 const MemoizedDashboard = React.memo(Dashboard);
-const MemoizedProxies = React.memo(Proxies);
-const MemoizedProfiles = React.memo(Profiles);
-const MemoizedPolicies = React.memo(Policies);
-const MemoizedDnsPolicies = React.memo(DnsPolicies);
-const MemoizedRuleProviders = React.memo(RuleProviders);
-const MemoizedLogs = React.memo(Logs);
-const MemoizedConnections = React.memo(Connections);
-const MemoizedSettings = React.memo(Settings);
+const LazyProxies = React.lazy(() => import('./pages/Proxies').then((m) => ({ default: m.Proxies })));
+const LazyProfiles = React.lazy(() => import('./pages/Profiles').then((m) => ({ default: m.Profiles })));
+const LazyPolicies = React.lazy(() => import('./pages/Policies').then((m) => ({ default: m.Policies })));
+const LazyDnsPolicies = React.lazy(() => import('./pages/DnsPolicies').then((m) => ({ default: m.DnsPolicies })));
+const LazyRuleProviders = React.lazy(() => import('./pages/RuleProviders').then((m) => ({ default: m.RuleProviders })));
+const LazyLogs = React.lazy(() => import('./pages/Logs').then((m) => ({ default: m.Logs })));
+const LazyConnections = React.lazy(() => import('./pages/Connections').then((m) => ({ default: m.Connections })));
+const LazySettings = React.lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })));
 
 export default function App() {
   const [currentPage, setCurrentPage] = useState<Page>('Dashboard');
+  const [proxiesMounted, setProxiesMounted] = useState(false);
+
+  // Proxies 页面首次访问后才挂载，之后用 hidden 保留状态
+  useEffect(() => {
+    if (currentPage === 'Proxies') setProxiesMounted(true);
+  }, [currentPage]);
 
   // 判断页面是否活跃
   const isPageActive = (pageName: Page) => currentPage === pageName;
@@ -120,22 +118,26 @@ export default function App() {
 
         <main className="app-main">
           <div className="flex-1 relative z-10 overflow-hidden flex flex-col min-h-0">
+            <Suspense fallback={null}>
             {/* 仪表盘页面：使用 hidden 保留状态，离开后不用销毁 */}
             <div className={isPageActive('Dashboard') ? 'contents' : 'hidden'}>
               <MemoizedDashboard isActive={isPageActive('Dashboard')} />
             </div>
-            {/* 代理页面：使用 hidden 保留状态，离开后不用销毁 */}
-            <div className={isPageActive('Proxies') ? 'contents' : 'hidden'}>
-              <MemoizedProxies isActive={isPageActive('Proxies')} />
-            </div>
+            {/* 代理页面：首次访问后使用 hidden 保留状态 */}
+            {proxiesMounted && (
+              <div className={isPageActive('Proxies') ? 'contents' : 'hidden'}>
+                <LazyProxies isActive={isPageActive('Proxies')} />
+              </div>
+            )}
             {/* 其他页面条件渲染，切换时卸载以节省内存 */}
-            {isPageActive('Profiles') && <MemoizedProfiles isActive={true} />}
-            {isPageActive('Policies') && <MemoizedPolicies isActive={true} />}
-            {isPageActive('DnsPolicies') && <MemoizedDnsPolicies isActive={true} />}
-            {isPageActive('RuleProviders') && <MemoizedRuleProviders isActive={true} />}
-            {isPageActive('Logs') && <MemoizedLogs isActive={true} />}
-            {isPageActive('Connections') && <MemoizedConnections isActive={true} />}
-            {isPageActive('Settings') && <MemoizedSettings isActive={true} />}
+            {isPageActive('Profiles') && <LazyProfiles isActive={true} />}
+            {isPageActive('Policies') && <LazyPolicies isActive={true} />}
+            {isPageActive('DnsPolicies') && <LazyDnsPolicies isActive={true} />}
+            {isPageActive('RuleProviders') && <LazyRuleProviders isActive={true} />}
+            {isPageActive('Logs') && <LazyLogs isActive={true} />}
+            {isPageActive('Connections') && <LazyConnections isActive={true} />}
+            {isPageActive('Settings') && <LazySettings isActive={true} />}
+            </Suspense>
           </div>
         </main>
       </div>

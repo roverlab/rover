@@ -1,42 +1,28 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 
-// Import language resources
-import en from './locales/en.json';
-import zhCN from './locales/zh-CN.json';
-import zhTW from './locales/zh-TW.json';
-import ru from './locales/ru.json';
-import ko from './locales/ko.json';
-import fa from './locales/fa.json';
-import es from './locales/es.json';
-import ja from './locales/ja.json';
-
-const resources = {
-  en: {
-    translation: en
-  },
-  'zh-CN': {
-    translation: zhCN
-  },
-  'zh-TW': {
-    translation: zhTW
-  },
-  ru: {
-    translation: ru
-  },
-  ko: {
-    translation: ko
-  },
-  fa: {
-    translation: fa
-  },
-  es: {
-    translation: es
-  },
-  ja: {
-    translation: ja
-  }
+const localeLoaders: Record<string, () => Promise<{ default: any }>> = {
+  en: () => import('./locales/en.json'),
+  'zh-CN': () => import('./locales/zh-CN.json'),
+  'zh-TW': () => import('./locales/zh-TW.json'),
+  ru: () => import('./locales/ru.json'),
+  ko: () => import('./locales/ko.json'),
+  fa: () => import('./locales/fa.json'),
+  es: () => import('./locales/es.json'),
+  ja: () => import('./locales/ja.json'),
 };
+
+const resources: Record<string, { translation: any }> = {};
+
+async function loadLocale(lang: string): Promise<void> {
+  if (resources[lang] || !localeLoaders[lang]) return;
+  const mod = await localeLoaders[lang]();
+  const translation = mod.default ?? mod;
+  resources[lang] = { translation };
+  if (initialized) {
+    i18n.addResourceBundle(lang, 'translation', translation, true, true);
+  }
+}
 
 // 支持的语言列表
 const supportedLanguages = ['en', 'zh-CN', 'zh-TW', 'ru', 'ko', 'fa', 'es', 'ja'];
@@ -109,6 +95,10 @@ export async function initI18n(): Promise<typeof i18n> {
     }
   }
 
+  // 按需加载当前语言及回退语言，其余语言在切换时加载
+  const initialLocales = savedLang === 'zh-TW' ? ['en', 'zh-CN', savedLang] : Array.from(new Set([savedLang, 'en']));
+  await Promise.all(initialLocales.map(loadLocale));
+
   await i18n.use(initReactI18next).init({
     resources,
     lng: savedLang,
@@ -140,7 +130,8 @@ export async function changeLanguage(language: string): Promise<void> {
     // 同时保存到 localStorage（兼容）
     localStorage.setItem('i18nextLng', language);
     
-    // 切换 i18n 语言
+    // 切换 i18n 语言前确保目标语言资源已加载
+    await loadLocale(language);
     await i18n.changeLanguage(language);
     
     console.log('[i18n] Language changed to:', language);
