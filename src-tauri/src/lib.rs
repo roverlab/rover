@@ -27,6 +27,19 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::i18n::t;
 
+// ============ 子进程辅助 ============
+
+/// 创建隐藏控制台窗口的子进程命令(Windows GUI 程序直接 spawn 控制台程序会弹出黑框)
+pub fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
 // ============ shell 打开辅助 ============
 
 pub fn shell_open_path(app: &AppHandle, path: &str) {
@@ -376,10 +389,17 @@ pub fn run() {
             // 托盘
             setup_tray(&handle)?;
 
-            // 显示主窗口
-            if let Some(win) = handle.get_webview_window("main") {
-                let _ = win.show();
-            }
+            // 显示主窗口由前端首帧渲染完成后触发(core:window:allow-show),
+            // 这里仅做兜底,避免前端加载异常时窗口永远不显示。
+            let fallback_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                if let Some(win) = fallback_handle.get_webview_window("main") {
+                    if !win.is_visible().unwrap_or(true) {
+                        let _ = win.show();
+                    }
+                }
+            });
 
             // 启动调度器(含订阅更新、规则集更新、日志每日归档/7 天清理)
             logger::info("Main", "Initializing scheduler...");

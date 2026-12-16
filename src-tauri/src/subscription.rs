@@ -201,7 +201,7 @@ pub async fn download_and_convert_rule_set(
         // 用 sing-box 校验 .srs 格式
         let singbox_path = paths::singbox_binary_path();
         if singbox_path.exists() {
-            let output = std::process::Command::new(&singbox_path)
+            let output = crate::hidden_command(&singbox_path)
                 .args(["rule-set", "decompile"])
                 .arg(&srs_path)
                 .output()
@@ -231,7 +231,7 @@ pub async fn download_and_convert_rule_set(
         let _ = fs::remove_file(&json_path);
         return Err("sing-box executable not found, cannot convert".to_string());
     }
-    let output = std::process::Command::new(&singbox_path)
+    let output = crate::hidden_command(&singbox_path)
         .args(["rule-set", "compile", "--output"])
         .arg(&srs_path)
         .arg(&json_path)
@@ -266,7 +266,7 @@ pub fn compile_local_rule_set(provider_id: &str, raw_data: &Value) -> Result<Opt
         let _ = fs::remove_file(&json_path);
         return Err("sing-box executable not found, cannot convert".to_string());
     }
-    let output = std::process::Command::new(&singbox_path)
+    let output = crate::hidden_command(&singbox_path)
         .args(["rule-set", "compile", "--output"])
         .arg(&srs_path)
         .arg(&json_path)

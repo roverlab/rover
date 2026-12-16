@@ -257,7 +257,7 @@ async fn get_rule_provider_view_content(provider_id: &str) -> Result<Value, Stri
         return Ok(json!({"content": Value::Null, "error": "sing-box binary not found"}));
     }
     let tmp_json = path.with_extension("json");
-    let output = std::process::Command::new(&singbox_path)
+    let output = crate::hidden_command(&singbox_path)
         .args(["rule-set", "decompile"])
         .arg(&path)
         .arg("-o")

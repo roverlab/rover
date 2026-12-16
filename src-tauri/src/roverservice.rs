@@ -43,27 +43,72 @@ pub fn is_installed() -> bool {
     is_supported() && target_path().exists()
 }
 
+#[cfg(windows)]
+pub fn is_service_loaded() -> bool {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct ServiceStatus {
+        dw_service_type: u32,
+        dw_current_state: u32,
+        dw_controls_accepted: u32,
+        dw_win32_exit_code: u32,
+        dw_service_specific_exit_code: u32,
+        dw_check_point: u32,
+        dw_wait_hint: u32,
+    }
+
+    const SC_MANAGER_CONNECT: u32 = 0x0001;
+    const SERVICE_QUERY_STATUS: u32 = 0x0004;
+    const SERVICE_RUNNING: u32 = 0x0004;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenSCManagerW(
+            machine_name: *const u16,
+            database_name: *const u16,
+            desired_access: u32,
+        ) -> *mut c_void;
+        fn OpenServiceW(
+            sc_manager: *mut c_void,
+            service_name: *const u16,
+            desired_access: u32,
+        ) -> *mut c_void;
+        fn QueryServiceStatus(service: *mut c_void, status: *mut ServiceStatus) -> i32;
+        fn CloseServiceHandle(handle: *mut c_void) -> i32;
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    // 直接用 Win32 API 查询服务状态,避免启动 sc.exe 子进程:
+    // 发布版为 GUI 子系统,子进程会弹出黑色控制台窗口并拖慢启动数秒。
+    unsafe {
+        let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        if scm.is_null() {
+            return false;
+        }
+        let name = wide(SERVICE_NAME);
+        let service = OpenServiceW(scm, name.as_ptr(), SERVICE_QUERY_STATUS);
+        if service.is_null() {
+            CloseServiceHandle(scm);
+            return false;
+        }
+        let mut status: ServiceStatus = std::mem::zeroed();
+        let ok = QueryServiceStatus(service, &mut status) != 0;
+        CloseServiceHandle(service);
+        CloseServiceHandle(scm);
+        ok && status.dw_current_state == SERVICE_RUNNING
+    }
+}
+
+#[cfg(not(windows))]
 pub fn is_service_loaded() -> bool {
     if !is_supported() {
         return false;
     }
-    #[cfg(windows)]
-    {
-        match std::process::Command::new("sc")
-            .args(["query", SERVICE_NAME])
-            .output()
-        {
-            Ok(out) => {
-                out.status.code() == Some(0)
-                    && String::from_utf8_lossy(&out.stdout).contains("RUNNING")
-            }
-            Err(_) => false,
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::path::Path::new("/Library/LaunchDaemons/RoverService.plist").exists()
-    }
+    std::path::Path::new("/Library/LaunchDaemons/RoverService.plist").exists()
 }
 
 /// 连接到 RoverService
