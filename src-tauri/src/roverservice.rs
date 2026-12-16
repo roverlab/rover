@@ -1,6 +1,7 @@
 //! RoverService 客户端
 //! 通过 Windows Named Pipe / Unix Socket 与特权服务通信(最小 HTTP/1.1 实现)
 
+#[cfg(windows)]
 use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
