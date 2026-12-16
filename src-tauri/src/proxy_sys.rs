@@ -3,12 +3,51 @@
 use crate::db;
 
 #[cfg(windows)]
-fn run(cmd: &str) -> Result<String, String> {
-    let output = std::process::Command::new("cmd")
-        .args(["/C", cmd])
+fn run_cmd(args: &[&str]) -> Result<String, String> {
+    let output = std::process::Command::new("reg")
+        .args(args)
         .creation_flags_win()
         .output()
         .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        return Err(if stderr.is_empty() { stdout } else { stderr });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+#[cfg(windows)]
+fn notify_proxy_changed() {
+    use std::ffi::c_void;
+    #[link(name = "wininet")]
+    extern "system" {
+        fn InternetSetOptionW(
+            h_internet: *mut c_void,
+            dw_option: u32,
+            lp_buffer: *mut c_void,
+            dw_buffer_length: u32,
+        ) -> i32;
+    }
+    const INTERNET_OPTION_SETTINGS_CHANGED: u32 = 39;
+    const INTERNET_OPTION_REFRESH: u32 = 37;
+    unsafe {
+        InternetSetOptionW(std::ptr::null_mut(), INTERNET_OPTION_SETTINGS_CHANGED, std::ptr::null_mut(), 0);
+        InternetSetOptionW(std::ptr::null_mut(), INTERNET_OPTION_REFRESH, std::ptr::null_mut(), 0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn run(cmd: &str) -> Result<String, String> {
+    let output = std::process::Command::new("sh")
+        .args(["-c", cmd])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        return Err(if stderr.is_empty() { stdout } else { stderr });
+    }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
@@ -40,12 +79,13 @@ pub async fn set_system_proxy(enable: bool, host: &str) -> Result<(), String> {
     {
         let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
         if enable {
-            run(&format!(r#"reg add "{}" /v ProxyEnable /t REG_DWORD /d 1 /f"#, key))?;
-            run(&format!(r#"reg add "{}" /v ProxyServer /t REG_SZ /d "{}:{}" /f"#, key, host, port))?;
+            run_cmd(&["add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "1", "/f"])?;
+            let server = format!("{}:{}", host, port);
+            run_cmd(&["add", key, "/v", "ProxyServer", "/t", "REG_SZ", "/d", &server, "/f"])?;
         } else {
-            run(&format!(r#"reg add "{}" /v ProxyEnable /t REG_DWORD /d 0 /f"#, key))?;
+            run_cmd(&["add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f"])?;
         }
-        run("setx ALL_PROXY \"\" && setx HTTP_PROXY \"\" && setx HTTPS_PROXY \"\"")?;
+        notify_proxy_changed();
     }
     #[cfg(target_os = "macos")]
     {
@@ -65,8 +105,8 @@ pub async fn get_system_proxy_status() -> bool {
     #[cfg(windows)]
     {
         let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
-        match run(&format!(r#"reg query "{}" /v ProxyEnable"#, key)) {
-            Ok(stdout) => stdout.contains("0x1"),
+        match run_cmd(&["query", key, "/v", "ProxyEnable"]) {
+            Ok(stdout) => stdout.to_lowercase().contains("0x1"),
             Err(_) => false,
         }
     }
