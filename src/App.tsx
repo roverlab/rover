@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { Dashboard } from './pages/Dashboard';
 import { Proxies } from './pages/Proxies';
@@ -10,8 +10,6 @@ import { Connections } from './pages/Connections';
 import { Settings } from './pages/Settings';
 import { RuleProviders } from './pages/RuleProviders';
 import { ApiProvider } from './contexts/ApiContext';
-import { OverrideRulesProvider } from './contexts/OverrideRulesContext';
-import { OverrideRulesGate } from './components/OverrideRulesGate';
 import { CoreStatusProvider } from './contexts/CoreStatusContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { LanguageSelectModal } from './components/LanguageSelectModal';
@@ -107,14 +105,6 @@ const MemoizedSettings = React.memo(Settings);
 
 export default function App() {
   const [currentPage, setCurrentPage] = useState<Page>('Dashboard');
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'basic' | 'advanced' | 'about' | null>(null);
-
-  const goToAdvancedSettings = useCallback(() => {
-    setSettingsInitialTab('advanced');
-    setCurrentPage('Settings');
-  }, []);
-
-  const consumeSettingsTab = useCallback(() => setSettingsInitialTab(null), []);
 
   // 判断页面是否活跃
   const isPageActive = (pageName: Page) => currentPage === pageName;
@@ -140,26 +130,12 @@ export default function App() {
             </div>
             {/* 其他页面条件渲染，切换时卸载以节省内存 */}
             {isPageActive('Profiles') && <MemoizedProfiles isActive={true} />}
-            {isPageActive('Policies') && (
-              <OverrideRulesGate pageName="Policies" onGoToAdvancedSettings={goToAdvancedSettings}>
-                <MemoizedPolicies isActive={true} />
-              </OverrideRulesGate>
-            )}
-            {isPageActive('DnsPolicies') && (
-              <OverrideRulesGate pageName="DnsPolicies" onGoToAdvancedSettings={goToAdvancedSettings}>
-                <MemoizedDnsPolicies isActive={true} />
-              </OverrideRulesGate>
-            )}
-            {isPageActive('RuleProviders') && (
-              <OverrideRulesGate pageName="RuleProviders" onGoToAdvancedSettings={goToAdvancedSettings}>
-                <MemoizedRuleProviders isActive={true} />
-              </OverrideRulesGate>
-            )}
+            {isPageActive('Policies') && <MemoizedPolicies isActive={true} />}
+            {isPageActive('DnsPolicies') && <MemoizedDnsPolicies isActive={true} />}
+            {isPageActive('RuleProviders') && <MemoizedRuleProviders isActive={true} />}
             {isPageActive('Logs') && <MemoizedLogs isActive={true} />}
             {isPageActive('Connections') && <MemoizedConnections isActive={true} />}
-            {isPageActive('Settings') && (
-              <MemoizedSettings isActive={true} initialTab={settingsInitialTab} onTabConsumed={consumeSettingsTab} />
-            )}
+            {isPageActive('Settings') && <MemoizedSettings isActive={true} />}
           </div>
         </main>
       </div>
@@ -170,11 +146,9 @@ export default function App() {
   return (
     <ThemeProvider>
       <ApiProvider>
-        <OverrideRulesProvider>
-          <LanguageSelectWrapper onLanguageSelected={() => {}}>
-            {appContent}
-          </LanguageSelectWrapper>
-        </OverrideRulesProvider>
+        <LanguageSelectWrapper onLanguageSelected={() => {}}>
+          {appContent}
+        </LanguageSelectWrapper>
       </ApiProvider>
     </ThemeProvider>
   );

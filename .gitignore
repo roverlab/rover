@@ -1,7 +1,6 @@
 node_modules/
 build/
 dist/
-dist-electron/
 coverage/
 .DS_Store
 *.log
@@ -10,6 +9,9 @@ coverage/
 /release/
 
 /public/icon.ico
+
+# Tauri 打包图标:由 scripts/gen-icons.cjs 从 public/icon.png 在构建时生成
+/src-tauri/icons/
 
 # 忽略 resources 文件夹下的所有内容
 /resources/*
@@ -20,7 +22,13 @@ coverage/
 # 确保 presets 目录下的内容也能被追踪
 !/resources/presets/**
 
+# 忽略 rulesets 目录（本地规则集缓存，不纳入版本控制）
+/resources/presets/rulesets/
+
 
 .codebuddy/
+.workbuddy/
 .cursor/
-dist-electron/
+
+src-tauri/target
+

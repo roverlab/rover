@@ -256,9 +256,25 @@
 }
 
 /* 链路芯片 */
+.conn-chain-wrap {
+    width: 100%;
+    overflow: hidden;
+}
+
+.conn-chain-measure {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: max-content;
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    pointer-events: none;
+}
+
 .conn-chain-chip {
-    display: inline-flex;
-    align-items: center;
+    display: inline-block;
+    vertical-align: middle;
     border-radius: 5px;
     border: 1px solid rgba(214, 226, 246, 0.74);
     background: rgba(247, 250, 255, 0.86);
@@ -266,6 +282,7 @@
     padding: 2px 6px;
     color: var(--app-text-secondary);
     font-size: 10px;
+    line-height: 1.5;
     max-width: 78px;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -280,7 +297,9 @@
 
 /* 规则 */
 .conn-rule {
-    display: block;
+    display: inline-block;
+    max-width: 100%;
+    vertical-align: middle;
     border-radius: 6px;
     border: 1px solid rgba(214, 226, 246, 0.62);
     background: rgba(248, 251, 255, 0.62);
@@ -359,8 +378,8 @@
         width: 80px;
         overflow: hidden;
     }
-    /* 链路列：隐藏除最后一个以外的 chip */
-    .conn-chain-chip:not(:last-child) {
+    /* 链路列：隐藏除第一个以外的 chip */
+    .conn-chain-wrap .conn-chain-chip:not(:first-child) {
         display: none;
     }
     .conn-list-row {

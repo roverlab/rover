@@ -2,12 +2,13 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '../../components/ui/Surface';
 import { Button } from '../../components/ui/Button';
-import { Download, Lightbulb, ChevronRight } from 'lucide-react';
+import { Download, Lightbulb, ChevronRight, Code2, SlidersHorizontal } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import type { Policy } from '../../types/policy';
 import type { PolicyFinalOutboundValue } from './usePolicyFinalOutbound';
 import { PolicyListTable, type ColumnDef } from '../../components/PolicyListTable';
-import { getOutboundLabel, getPolicyOutbound, getPolicyRuleSets, getPolicyMatchCount, isOutboundDisplayable } from './utils';
+import { getOutboundLabel, getOutboundTone, getPolicyOutbound, getPolicyRuleSets, getPolicyMatchCount, isOutboundDisplayable } from './utils';
+import { getGroupNamesFromSettings, normalizeOutboundSource } from '../../services/outbound-sources';
 import { PolicyRowDropdown } from './PolicyRowDropdown';
 
 interface PolicyListCardProps {
@@ -19,8 +20,6 @@ interface PolicyListCardProps {
     onDelete: (id: string, name: string) => void;
     onToggleEnabled: (policy: Policy) => void;
     onReorder?: (itemId: string, oldIndex: number, newIndex: number, visibleOrderedIds: string[]) => void;
-    /** 用于触发 profilePolicies 刷新的 key，每次变化会重新加载 */
-    refreshKey?: number;
     /** 未匹配时的出站设置值 */
     policyFinalOutbound?: PolicyFinalOutboundValue;
     /** 点击未匹配出站行时的回调（打开设置弹窗） */
@@ -36,86 +35,23 @@ export function PolicyListCard({
     onDelete,
     onToggleEnabled,
     onReorder,
-    refreshKey,
     policyFinalOutbound,
     onFinalOutboundClick,
 }: PolicyListCardProps) {
     const { t } = useTranslation();
-    const [profilePolicies, setProfilePolicies] = useState<Record<string, string[]>>({});
 
-    // 异步加载每个策略的订阅优先选择节点
-    const policyIdsKey = useMemo(() => policies.map(p => p.id).join(','), [policies]);
-    // refreshKey 变化时也需要重新加载 profilePolicies
-    const profilePoliciesDepsKey = `${policyIdsKey}-${refreshKey ?? 0}`;
-    useEffect(() => {
-        const loadProfilePolicies = async () => {
-            try {
-                const selectedProfileResult = await window.ipcRenderer.core.getSelectedProfile();
-                const currentProfileId = selectedProfileResult?.profile?.id;
-
-                if (currentProfileId) {
-                    const newProfilePolicies: Record<string, string[]> = {};
-
-                    await Promise.all(
-                        policies.map(async (policy) => {
-                            try {
-                                const profilePolicy = await window.ipcRenderer.db.getProfilePolicyByPolicyId(currentProfileId, policy.id);
-                                if (profilePolicy?.preferred_outbound) {
-                                    newProfilePolicies[policy.id] = [profilePolicy.preferred_outbound];
-                                }
-                            } catch (err) {
-                                console.error(`Failed to load profile policy for policy ${policy.id}:`, err);
-                            }
-                        })
-                    );
-
-                    setProfilePolicies(prev => {
-                        // 如果数据没有变化，保持原引用避免不必要的重渲染
-                        const prevKeys = Object.keys(prev);
-                        const newKeys = Object.keys(newProfilePolicies);
-                        if (prevKeys.length !== newKeys.length) return newProfilePolicies;
-                        for (const key of newKeys) {
-                            if (!prev[key] || prev[key].join(',') !== newProfilePolicies[key].join(',')) {
-                                return newProfilePolicies;
-                            }
-                        }
-                        return prev;
-                    });
-                }
-            } catch (err) {
-                console.error('Failed to load profile policies:', err);
-            }
-        };
-
-        loadProfilePolicies();
-    }, [profilePoliciesDepsKey]);
-
-
-
-    // 列定义
+    // 列定义(新版数据结构:per-profile preferred_outbound 已移除,出站只在 outbound 列)
     const columns: ColumnDef<Policy>[] = useMemo(() => [
         {
             id: 'name',
             header: t('policies.tableColName'),
-            width: 'minmax(100px, 1.5fr)',
-        },
-        {
-            id: 'type',
-            header: t('policies.tableColType'),
-            width: '56px',
-            align: 'center',
+            width: 'minmax(140px, 1.6fr)',
         },
         {
             id: 'outbound',
             header: t('policies.tableColOutbound'),
-            width: 'minmax(80px, 0.8fr)',
+            width: 'minmax(90px, 0.8fr)',
             align: 'center',
-            nowrap: true,
-        },
-        {
-            id: 'preferredOutbound',
-            header: t('policies.tableColPreferredOutbound'),
-            width: 'minmax(90px, 1fr)',
             nowrap: true,
         },
     ], [t]);
@@ -134,47 +70,40 @@ export function PolicyListCard({
     // 单元格渲染
     const renderCell = (policy: Policy, columnId: string, _index: number) => {
         switch (columnId) {
-            case 'name':
-                return <span className="truncate text-[13px] font-medium text-[var(--app-text)]">{policy.name}</span>;
-            case 'type':
+            case 'name': {
+                const isRaw = policy.type === 'raw';
+                const ruleCount = getPolicyMatchCount(policy);
                 return (
-                    <div className="flex items-center justify-center h-full">
-                        <span className="inline-flex items-center rounded-md border border-[var(--app-stroke)]/70 px-1.5 py-0.5 text-[11px] font-semibold text-[var(--app-text-secondary)] tracking-wide">
-                            {policy.type === 'raw' ? t('policies.typeRaw') : t('policies.typeStandard')}
+                    <div className="policy-name-cell">
+                        <span className={cn('policy-row-icon', isRaw && 'policy-row-icon-muted')}>
+                            {isRaw ? <Code2 /> : <SlidersHorizontal />}
                         </span>
-                    </div>
-                );
-            case 'outbound':
-                return (
-                    <div className="flex items-center justify-center gap-1 flex-wrap">
-                        {isOutboundDisplayable(getPolicyOutbound(policy)) ? (
-                            <span
-                                className="inline-flex items-center rounded-full border border-[var(--app-accent-border)]/60 bg-gradient-to-b from-[var(--app-accent-soft)]/50 to-[var(--app-accent-soft)]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--app-accent-strong)] shadow-sm"
-                                title={getOutboundLabel(getPolicyOutbound(policy), t)}
-                            >
-                                {getOutboundLabel(getPolicyOutbound(policy), t)}
+                        <div className="policy-name-text">
+                            <span className="policy-row-title" title={policy.name}>{policy.name}</span>
+                            <span className="policy-row-subtitle">
+                                {isRaw ? t('common.rawJson') : t('common.totalRules', { count: ruleCount })}
                             </span>
-                        ) : null}
+                        </div>
                     </div>
                 );
-            case 'preferredOutbound':
+            }
+            case 'outbound': {
+                const outbound = getPolicyOutbound(policy);
+                if (!isOutboundDisplayable(outbound)) return null;
+                const tone = getOutboundTone(outbound as string);
+                const label = getOutboundLabel(outbound, t);
                 return (
-                    <>
-                        {profilePolicies[policy.id] && profilePolicies[policy.id].length > 0 && (
-                            <div className="flex flex-wrap gap-1 overflow-hidden" title={profilePolicies[policy.id].join(', ')}>
-                                {profilePolicies[policy.id].map((node, index) => (
-                                    <span
-                                        key={index}
-                                        className="policy-chip"
-                                        title={node}
-                                    >
-                                        {node}
-                                    </span>
-                                ))}
-                            </div>
-                        )}
-                    </>
+                    <span
+                        className={cn('policy-chip', tone !== 'neutral' && `policy-chip-${tone}`)}
+                        title={label}
+                    >
+                        {label}
+                    </span>
                 );
+            }
+            case 'preferredOutbound':
+                // 新版数据结构:per-profile preferred_outbound 已移除
+                return null;
             default:
                 return null;
         }

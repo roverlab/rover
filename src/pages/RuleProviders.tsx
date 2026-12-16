@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Field';
 import { cn } from '../lib/utils';
-import { X, RefreshCw, Layers, MoreVertical, Copy, Settings, Cloud, Box } from 'lucide-react';
+import { X, RefreshCw, Layers, MoreVertical, Copy, Settings, Plus } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { RuleProvider, RuleProviderType } from '../types/rule-providers';
@@ -15,6 +15,7 @@ import { Modal } from '../components/ui/Modal';
 import { formatRelativeTime } from '../shared/date-utils';
 import { getDisplayErrorMessage } from '../shared/error-utils';
 import { PolicyListTable, type ColumnDef } from '../components/PolicyListTable';
+import { EmptyStateCard } from '../components/EmptyStateCard';
 import { RuleProviderRowDropdown } from './RuleProviders/RuleProvidersRowDropdown';
 
 interface RuleProvidersProps {
@@ -160,7 +161,7 @@ export function RuleProviders({ isActive = true }: RuleProvidersProps) {
             addNotification(editingProvider ? t('ruleProviders.ruleSetSaved') : t('ruleProviders.ruleSetAdded'));
             
             // 触发配置生成
-            window.ipcRenderer.core.generateConfig();
+            window.ipcRenderer.core.generateConfig().catch(console.error);
         } catch (err: any) {
             addNotification(t('ruleProviders.saveFailed', { error: err?.message || t('ruleProviders.unknownError') }), 'error');
         } finally {
@@ -243,7 +244,7 @@ export function RuleProviders({ isActive = true }: RuleProvidersProps) {
             }
             loadProviders();
             // 触发配置生成
-            window.ipcRenderer.core.generateConfig();
+            window.ipcRenderer.core.generateConfig().catch(console.error);
         } catch (err: any) {
             console.error('Failed to refresh selected rule providers:', err);
             addNotification(t('ruleProviders.refreshFailed', { error: err.message }), 'error');
@@ -294,7 +295,7 @@ export function RuleProviders({ isActive = true }: RuleProvidersProps) {
 
             loadProviders();
             // 触发配置生成
-            window.ipcRenderer.core.generateConfig();
+            window.ipcRenderer.core.generateConfig().catch(console.error);
         } catch (err: any) {
             addNotification(t('ruleProviders.saveFailed', { error: err?.message || t('ruleProviders.unknownError') }), 'error');
         }
@@ -311,7 +312,7 @@ export function RuleProviders({ isActive = true }: RuleProvidersProps) {
 
             loadProviders();
             // 触发配置生成
-            window.ipcRenderer.core.generateConfig();
+            window.ipcRenderer.core.generateConfig().catch(console.error);
         } catch (err: any) {
             addNotification(t('ruleProviders.saveFailed', { error: err?.message || t('ruleProviders.unknownError') }), 'error');
         }
@@ -335,7 +336,7 @@ export function RuleProviders({ isActive = true }: RuleProvidersProps) {
 
             loadProviders();
             // 触发配置生成
-            window.ipcRenderer.core.generateConfig();
+            window.ipcRenderer.core.generateConfig().catch(console.error);
         } catch (err: any) {
             addNotification(t('ruleProviders.deleteFailed', { error: getDisplayErrorMessage(err) }), 'error');
         }
@@ -351,7 +352,7 @@ export function RuleProviders({ isActive = true }: RuleProvidersProps) {
             addNotification(t('ruleProviders.ruleSetDeleted'));
             loadProviders();
             // 触发配置生成
-            window.ipcRenderer.core.generateConfig();
+            window.ipcRenderer.core.generateConfig().catch(console.error);
         } catch (err: any) {
             addNotification(t('ruleProviders.deleteFailed', { error: getDisplayErrorMessage(err) }), 'error');
             console.error('Failed to delete rule provider:', err);
@@ -390,17 +391,19 @@ export function RuleProviders({ isActive = true }: RuleProvidersProps) {
         {
             id: 'name',
             header: t('ruleProviders.ruleSetName'),
-            width: 'minmax(120px, 2fr)',
+            width: 'minmax(140px, 1.6fr)',
         },
         {
             id: 'type',
             header: t('ruleProviders.type'),
             width: '64px',
+            align: 'center',
         },
         {
             id: 'lastUpdate',
             header: t('ruleProviders.lastUpdate'),
-            width: '100px',
+            width: 'minmax(100px, 0.8fr)',
+            align: 'center',
         },
     ], [t]);
 
@@ -412,30 +415,38 @@ export function RuleProviders({ isActive = true }: RuleProvidersProps) {
 
     // 单元格渲染
     const renderCell = (provider: RuleProvider, columnId: string, _index: number) => {
-        const enabled = provider.enabled !== false;
+        const providerType = provider.type || 'clash';
         switch (columnId) {
-            case 'name':
+            case 'name': {
+                const isLocal = providerType === 'local';
                 return (
-                    <span className="text-[13px] font-medium text-[var(--app-text)] truncate block max-w-[160px]" title={provider.name}>
-                        {provider.name}
-                    </span>
-                );
-            case 'type':
-                return (
-                    <div className="flex items-center justify-center h-full">
-                        <span className="inline-flex items-center rounded-md border border-[var(--app-stroke)]/70 px-1.5 py-0.5 text-[11px] font-semibold text-[var(--app-text-secondary)] tracking-wide">
-                            {provider.type || 'clash'}
-                        </span>
+                    <div className="policy-name-cell">
+                        <div className="policy-name-text">
+                            <span className="policy-row-title" title={provider.name}>{provider.name}</span>
+                            <span className="policy-row-subtitle" title={isLocal ? undefined : provider.url}>
+                                {isLocal ? t('ruleProviders.typeLocalButton') : (provider.url || '—')}
+                            </span>
+                        </div>
                     </div>
                 );
-            case 'lastUpdate':
+            }
+            case 'type':
                 return (
-                    <span className="text-[var(--app-text-quaternary)] text-[11px]">
-                        {provider.last_update ? 
-                            formatRelativeTime(provider.last_update) : 
-                            '—'
-                        }
+                    <span
+                        className={cn(
+                            'policy-type-badge',
+                            providerType === 'singbox' && 'policy-type-badge-violet',
+                            providerType === 'local' && 'policy-type-badge-neutral',
+                        )}
+                    >
+                        {providerType}
                     </span>
+                );
+            case 'lastUpdate':
+                return provider.last_update ? (
+                    <span className="policy-time">{formatRelativeTime(provider.last_update)}</span>
+                ) : (
+                    <span className="policy-time policy-time-empty">—</span>
                 );
             default:
                 return null;
@@ -457,26 +468,25 @@ export function RuleProviders({ isActive = true }: RuleProvidersProps) {
     const renderActions = (provider: RuleProvider, _index: number, dropdownButtonRef: (el: HTMLButtonElement | null) => void, onOpenDropdown: (e: React.MouseEvent, itemId: string) => void) => (
         <div className="flex items-center justify-end gap-0.5">
             {provider.type !== 'local' && (
-                <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7"
+                <button
+                    type="button"
+                    className="policy-icon-btn"
                     onClick={() => handleRefresh(provider)}
                     disabled={downloadingId === provider.id}
                     title={t('common.refresh')}
                 >
-                    <RefreshCw className={cn("w-3.5 h-3.5", downloadingId === provider.id && "animate-spin")} />
-                </Button>
+                    <RefreshCw className={cn(downloadingId === provider.id && 'animate-spin')} />
+                </button>
             )}
-            <Button
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7"
+            <button
+                type="button"
+                className="policy-icon-btn"
                 ref={dropdownButtonRef}
                 onClick={(e) => onOpenDropdown(e, provider.id)}
+                title={t('logs.more')}
             >
-                <MoreVertical className="w-3.5 h-3.5" />
-            </Button>
+                <MoreVertical />
+            </button>
         </div>
     );
 
@@ -527,10 +537,16 @@ export function RuleProviders({ isActive = true }: RuleProvidersProps) {
                     showIndexColumn
                     noMatchText={t('ruleProviders.noMatchRuleProviders')}
                     emptyState={
-                        <div className="flex min-h-[180px] flex-col items-center justify-center py-8 text-center">
-                            <Layers className="h-8 w-8 text-[var(--app-text-quaternary)] opacity-40" />
-                            <p className="mt-3 text-[13px] text-[var(--app-text-tertiary)]">{t('ruleProviders.noRuleProviders')}</p>
-                        </div>
+                        <EmptyStateCard
+                            icon={<Layers />}
+                            title={t('emptyStates.noRuleProviders')}
+                            description={t('emptyStates.noRuleProvidersDesc')}
+                        >
+                            <Button variant="primary" size="sm" className="policy-add-btn" onClick={handleAdd}>
+                                <Plus className="w-3.5 h-3.5" />
+                                {t('emptyStates.addRuleProvider')}
+                            </Button>
+                        </EmptyStateCard>
                     }
                 />
             </div>
@@ -723,16 +739,12 @@ export function RuleProviders({ isActive = true }: RuleProvidersProps) {
                                             type="button"
                                             onClick={() => setType('clash')}
                                             className={cn(
-                                                "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border transition-all cursor-pointer",
+                                                "inline-flex items-center px-3.5 py-1.5 rounded-[6px] border transition-all cursor-pointer",
                                                 type === 'clash'
                                                     ? "border-[var(--app-accent-border)] bg-[var(--app-accent-soft)]"
                                                     : "border-[var(--app-stroke)] bg-[var(--app-panel)] hover:bg-[var(--app-hover)]"
                                             )}
                                         >
-                                            <Cloud className={cn(
-                                                "w-3.5 h-3.5",
-                                                type === 'clash' ? "text-[var(--app-accent)]" : "text-[var(--app-text-tertiary)]"
-                                            )} />
                                             <span className={cn(
                                                 "text-[12px] font-medium",
                                                 type === 'clash' ? "text-[var(--app-text)]" : "text-[var(--app-text-secondary)]"
@@ -744,16 +756,12 @@ export function RuleProviders({ isActive = true }: RuleProvidersProps) {
                                             type="button"
                                             onClick={() => setType('singbox')}
                                             className={cn(
-                                                "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border transition-all cursor-pointer",
+                                                "inline-flex items-center px-3.5 py-1.5 rounded-[6px] border transition-all cursor-pointer",
                                                 type === 'singbox'
                                                     ? "border-[var(--app-accent-border)] bg-[var(--app-accent-soft)]"
                                                     : "border-[var(--app-stroke)] bg-[var(--app-panel)] hover:bg-[var(--app-hover)]"
                                             )}
                                         >
-                                            <Layers className={cn(
-                                                "w-3.5 h-3.5",
-                                                type === 'singbox' ? "text-[var(--app-accent)]" : "text-[var(--app-text-tertiary)]"
-                                            )} />
                                             <span className={cn(
                                                 "text-[12px] font-medium",
                                                 type === 'singbox' ? "text-[var(--app-text)]" : "text-[var(--app-text-secondary)]"
@@ -765,16 +773,12 @@ export function RuleProviders({ isActive = true }: RuleProvidersProps) {
                                             type="button"
                                             onClick={() => setType('local')}
                                             className={cn(
-                                                "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border transition-all cursor-pointer",
+                                                "inline-flex items-center px-3.5 py-1.5 rounded-[6px] border transition-all cursor-pointer",
                                                 type === 'local'
                                                     ? "border-[var(--app-accent-border)] bg-[var(--app-accent-soft)]"
                                                     : "border-[var(--app-stroke)] bg-[var(--app-panel)] hover:bg-[var(--app-hover)]"
                                             )}
                                         >
-                                            <Box className={cn(
-                                                "w-3.5 h-3.5",
-                                                type === 'local' ? "text-[var(--app-accent)]" : "text-[var(--app-text-tertiary)]"
-                                            )} />
                                             <span className={cn(
                                                 "text-[12px] font-medium",
                                                 type === 'local' ? "text-[var(--app-text)]" : "text-[var(--app-text-secondary)]"

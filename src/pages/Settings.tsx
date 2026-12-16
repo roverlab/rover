@@ -9,22 +9,19 @@ import { useTranslation } from 'react-i18next';
 import { useApi } from '../contexts/ApiContext';
 import { Settings as SettingsIcon, Sliders, Check, Download, Upload, Info, ExternalLink, FileJson } from 'lucide-react';
 import { ViewConfigModal } from '../components/ui/ViewConfigModal';
-import { useOverrideRules } from '../contexts/OverrideRulesContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { changeLanguage, getCurrentLanguage, getAvailableLanguages } from '../i18n';
 import { ChainProxySection } from './Settings/ChainProxySection';
+import { DEFAULT_GROUP_RULES, GROUP_RULES, parseGroupRules, upgradeGroupRules } from '../services/global-groups';
 
 interface SettingsProps {
   isActive?: boolean;
-  initialTab?: 'basic' | 'advanced' | 'about' | null;
-  onTabConsumed?: () => void;
 }
 
 
-export function Settings({ isActive = true, initialTab, onTabConsumed }: SettingsProps = {}) {
+export function Settings({ isActive = true }: SettingsProps = {}) {
   const { t, i18n } = useTranslation();
   const { apiUrl, apiSecret, setApiUrl, setApiSecret } = useApi();
-  const { refreshOverrideRules } = useOverrideRules();
   const { theme, setTheme } = useTheme();
 
   // App Settings
@@ -37,17 +34,16 @@ export function Settings({ isActive = true, initialTab, onTabConsumed }: Setting
   const [logLevel, setLogLevel] = useState('warn');
   const [isRunning, setIsRunning] = useState(false);
 
-  // Advanced - Rule Override
-  const [overrideRules, setOverrideRules] = useState(false);
-
   // Advanced - Custom Proxy Groups
-  const [customProxyGroups, setCustomProxyGroups] = useState(false);
 
   // 订阅下载 User-Agent
   const [subscriptionUserAgent, setSubscriptionUserAgent] = useState('');
 
   // 启动时自动打开内核（默认 true）
   const [autoStartProxy, setAutoStartProxy] = useState(true);
+
+  // 轻量模式：退出应用后内核继续在后台运行（默认 true）
+  const [lightweightMode, setLightweightMode] = useState(true);
 
   // IPv6 开关（默认 false）
   const [ipv6, setIpv6] = useState(false);
@@ -57,6 +53,17 @@ export function Settings({ isActive = true, initialTab, onTabConsumed }: Setting
   const [appVersion, setAppVersion] = useState('v1.0.0');
   const [singboxVersion, setSingboxVersion] = useState('sing-box 1.8.0');
   const [buildTime, setBuildTime] = useState('');
+
+  // 所有订阅共用的 Surge 风格策略组
+  const [groupRulesText, setGroupRulesText] = useState(DEFAULT_GROUP_RULES);
+  const [groupRulesError, setGroupRulesError] = useState('');
+  const [groupRulesSaved, setGroupRulesSaved] = useState(false);
+  const [groupRulesSaving, setGroupRulesSaving] = useState(false);
+  const editGroupRules = (text: string) => {
+    setGroupRulesText(text);
+    setGroupRulesSaved(false);
+    setGroupRulesError('');
+  };
 
   // Hosts 配置（数组存储，每行一个元素）
   const [hostsText, setHostsText] = useState('');
@@ -126,10 +133,9 @@ export function Settings({ isActive = true, initialTab, onTabConsumed }: Setting
       const logVal = allSettings['log-level'] || 'warn';
       const urlVal = allSettings['api-url'] || 'http://127.0.0.1:9090';
       const secretVal = allSettings['api-secret'] || '';
-      const overrideRulesVal = allSettings['override-rules'] || 'false';
-      const customProxyGroupsVal = allSettings['custom-proxy-groups'] || 'false';
       const subscriptionUserAgentVal = allSettings['subscription-user-agent'] || '';
       const autoStartProxyVal = allSettings['auto-start-proxy'] ?? 'true';
+      const lightweightModeVal = allSettings['lightweight-mode'] ?? 'true';
       const ipv6Val = allSettings['ipv6'] ?? 'false';
 
       setPort(parseInt(portVal, 10) || 7890);
@@ -137,11 +143,13 @@ export function Settings({ isActive = true, initialTab, onTabConsumed }: Setting
       setLogLevel(logVal === 'warning' ? 'warn' : logVal);
       setApiUrl(urlVal);
       setApiSecret(secretVal);
-      setOverrideRules(overrideRulesVal === 'true');
-      setCustomProxyGroups(customProxyGroupsVal === 'true');
       setSubscriptionUserAgent(subscriptionUserAgentVal);
       setAutoStartProxy(autoStartProxyVal === 'true');
+      setLightweightMode(lightweightModeVal !== 'false');
       setIpv6(ipv6Val === 'true');
+
+      // 全局分组规则
+      setGroupRulesText(upgradeGroupRules(allSettings[GROUP_RULES] || DEFAULT_GROUP_RULES));
 
       // Hosts 配置（数组存储）
       const hostsVal = allSettings['hosts-override'] || '[]';
@@ -321,13 +329,11 @@ export function Settings({ isActive = true, initialTab, onTabConsumed }: Setting
       if (key === 'api-secret') setApiSecret(value);
       if (key === 'subscription-user-agent') setSubscriptionUserAgent(value);
       if (key === 'auto-start-proxy') setAutoStartProxy(value);
+      if (key === 'lightweight-mode') setLightweightMode(value);
       if (key === 'ipv6') setIpv6(value);
-      if (key === 'custom-proxy-groups') {
-        setCustomProxyGroups(value);
-      }
 
-      // 订阅 User-Agent 和启动自动打开内核 不影响 config.json，无需重新生成
-      if (key === 'subscription-user-agent' || key === 'auto-start-proxy') return;
+      // 订阅 User-Agent、启动自动打开内核、轻量模式都不影响 config.json，无需重新生成
+      if (key === 'subscription-user-agent' || key === 'auto-start-proxy' || key === 'lightweight-mode') return;
 
       // Regenerate config.json（写入时若内核运行中会自动重启）
       window.ipcRenderer.core.generateConfig();
@@ -336,18 +342,36 @@ export function Settings({ isActive = true, initialTab, onTabConsumed }: Setting
     }
   };
 
-  const handleSaveOverrideRules = async () => {
-    try {
-      await window.ipcRenderer.db.setSetting('override-rules', overrideRules.toString());
-      await refreshOverrideRules();
-      await regenerateConfigIfNeeded();
-    } catch (e: any) {
-      console.error('Failed to save override-rules', e);
-    }
-  };
-
   const regenerateConfigIfNeeded = async () => {
     window.ipcRenderer.core.generateConfig();
+  };
+
+  // 保存全局分组规则（先本地校验正则/格式，再落库并重新生成配置）
+  const handleSaveGroupRules = async () => {
+    setGroupRulesError('');
+    setGroupRulesSaved(false);
+    setGroupRulesSaving(true);
+    try {
+      const text = upgradeGroupRules(groupRulesText);
+      parseGroupRules(text);
+      const { db, core } = window.ipcRenderer;
+      const previous = await db.getSetting(GROUP_RULES, DEFAULT_GROUP_RULES);
+      const profiles = await db.getProfiles();
+      await db.setSetting(GROUP_RULES, text);
+      try {
+        if (profiles.length) await core.generateConfig();
+      } catch (error) {
+        await db.setSetting(GROUP_RULES, previous ?? DEFAULT_GROUP_RULES);
+        throw error;
+      }
+      setGroupRulesText(text);
+      setGroupRulesSaved(true);
+      setTimeout(() => setGroupRulesSaved(false), 3000);
+    } catch (e: any) {
+      setGroupRulesError(e?.message || String(e));
+    } finally {
+      setGroupRulesSaving(false);
+    }
   };
 
   // 保存 Hosts 配置（数组存储，原样保存不修改内容，解析时再处理）
@@ -455,14 +479,6 @@ export function Settings({ isActive = true, initialTab, onTabConsumed }: Setting
   // Tab 切换
   type SettingsTab = 'basic' | 'advanced' | 'about';
   const [activeTab, setActiveTab] = useState<SettingsTab>('basic');
-
-  // 当从引导页跳转过来时，自动切换到对应 Tab
-  useEffect(() => {
-    if (initialTab === 'advanced' || initialTab === 'about') {
-      setActiveTab(initialTab);
-      onTabConsumed?.();
-    }
-  }, [initialTab]);
 
   // 切换 tab 时刷新系统服务状态
   useEffect(() => {
@@ -654,6 +670,17 @@ export function Settings({ isActive = true, initialTab, onTabConsumed }: Setting
 
                 <ListRow>
                   <div>
+                    <div className="list-row-title">{t('settings.lightweightMode')}</div>
+                    <div className="list-row-description">{t('settings.lightweightModeDesc')}</div>
+                  </div>
+                  <Switch
+                    checked={lightweightMode}
+                    onCheckedChange={(v) => handleUpdateConfig('lightweight-mode', v)}
+                  />
+                </ListRow>
+
+                <ListRow>
+                  <div>
                     <div className="list-row-title">{t('settings.themeLabel')}</div>
                     <div className="list-row-description">{t('settings.themeDesc')}</div>
                   </div>
@@ -706,43 +733,49 @@ export function Settings({ isActive = true, initialTab, onTabConsumed }: Setting
                 </div>
               </SectionHeader>
               <div className="panel-section">
-                <ListRow>
+                <ListRow className="flex-col items-stretch gap-2 py-3">
                   <div>
-                    <div className="list-row-title">{t('settings.overrideRules')}</div>
-                    <div className="list-row-description">{t('settings.overrideRulesDesc')}</div>
-                  </div>
-                  <Switch
-                    checked={overrideRules}
-                    onCheckedChange={async (v) => {
-                      setOverrideRules(v);
-                      try {
-                        await window.ipcRenderer.db.setSetting('override-rules', v.toString());
-                        // 关闭自定义分流时，自动关闭自定义分组
-                        if (!v && customProxyGroups) {
-                          setCustomProxyGroups(false);
-                          await window.ipcRenderer.db.setSetting('custom-proxy-groups', 'false');
-                        }
-                        await refreshOverrideRules();
-                        await regenerateConfigIfNeeded();
-                      } catch (e) {
-                        console.error('Failed to save override-rules', e);
-                      }
-                    }}
-                  />
-                </ListRow>
-
-                <ListRow>
-                  <div>
-                    <div className="list-row-title">{t('settings.customProxyGroups')}</div>
+                    <div className="list-row-title">全局分组</div>
                     <div className="list-row-description">
-                      {overrideRules ? t('settings.customProxyGroupsDesc') : t('settings.customProxyGroupsRequiresOverride')}
+                      所有订阅共用。按 Surge 风格每行写一个分组，# 开头的行为注释。用 policy-regex-filter 匹配节点名，或在参数前列出引用的组名，以英文逗号分隔。
+                      <br />url-test 自动测速，可设 url、interval（秒）和 tolerance（毫秒）；select 手动选择。没有匹配节点的组会自动跳过。
+                      <br />默认使用第一个可用分组，支持引用后面定义的分组。模板中的分组均可修改或删除。
                     </div>
                   </div>
-                  <Switch
-                    checked={customProxyGroups}
-                    disabled={!overrideRules}
-                    onCheckedChange={(v) => handleUpdateConfig('custom-proxy-groups', v)}
-                  />
+                  <div className="w-full">
+                    <textarea
+                      aria-label="全局分组规则"
+                      value={groupRulesText}
+                      readOnly={groupRulesSaving}
+                      onChange={(e) => editGroupRules(e.target.value)}
+                      spellCheck={false}
+                      wrap="off"
+                      rows={12}
+                      className="w-full px-3 py-2 text-[12px] font-mono leading-6 rounded-[10px] resize-y bg-[var(--app-panel)] text-[var(--app-text)] placeholder:text-[var(--app-text-quaternary)] input-field focus:border-[var(--app-stroke-strong)] focus:outline-none"
+                    />
+                    {groupRulesError && (
+                      <div role="alert" className="mt-2 text-[12px] text-[var(--app-danger)] break-all">{groupRulesError}</div>
+                    )}
+                    <div className="flex items-center gap-2 mt-2 justify-end">
+                      {groupRulesSaved && (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-[var(--app-success)]">
+                          <Check className="w-3 h-3" />
+                          {t('settings.saved')}
+                        </span>
+                      )}
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={groupRulesSaving}
+                        onClick={() => editGroupRules(DEFAULT_GROUP_RULES)}
+                      >
+                        恢复默认
+                      </Button>
+                      <Button variant="secondary" size="sm" disabled={groupRulesSaving} onClick={handleSaveGroupRules}>
+                        {groupRulesSaving ? '应用中…' : '保存并应用'}
+                      </Button>
+                    </div>
+                  </div>
                 </ListRow>
 
 

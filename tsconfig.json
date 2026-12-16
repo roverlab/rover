@@ -25,8 +25,6 @@
     "noEmit": true
   },
   "include": [
-    "src/**/*",
-    "electron/**/*",
-    "src/electron.d.ts"
+    "src/**/*"
   ]
 }

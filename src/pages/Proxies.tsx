@@ -2,11 +2,13 @@ import React, { useState, useEffect, useRef, useMemo, useCallback, memo } from '
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { cn } from '../lib/utils';
-import { Zap, Search, MoreVertical, RefreshCw, X, ListOrdered, Gauge, ArrowDownAZ } from 'lucide-react';
+import { Zap, Search, MoreVertical, RefreshCw, X, ListOrdered, Gauge, ArrowDownAZ, Check, ChevronRight, SearchX, Inbox, Layers } from 'lucide-react';
 import { Input } from '../components/ui/input';
 import { useApi } from '../contexts/ApiContext';
 import { selectProxy, getProxyDelay, fetchProxies } from '../services/api';
+import { PROXY_SELECTIONS_SETTING, parseProxySelections } from '../services/global-groups';
 import { useNotificationState, NotificationList } from '../components/ui/Notification';
+import './Proxies.css';
 
 
 interface Node {
@@ -53,13 +55,15 @@ interface NodeCardProps {
   isSelectable: boolean;
   delay?: number;
   testState?: 'queued' | 'testing';
-  sizeClasses: string;
+  size: SizeOption;
+  isList: boolean;
   onSelect: () => void;
-  getDelayClass: (delay?: number) => string;
   /** URLTest 类型组的当前选择节点名称 */
   currentNode?: string;
   /** 超时文本 */
   timeoutLabel: string;
+  /** 搜索模式下所属分组名称 */
+  groupLabel?: string;
 }
 
 const NodeCard = memo(function NodeCard({
@@ -69,66 +73,84 @@ const NodeCard = memo(function NodeCard({
   isSelectable,
   delay,
   testState,
-  sizeClasses,
+  size,
+  isList,
   onSelect,
-  getDelayClass,
   currentNode,
-  timeoutLabel
+  timeoutLabel,
+  groupLabel
 }: NodeCardProps) {
   // Selector 和 URLTest 类型显示当前选择的节点
   const showCurrentNode = type === 'selector' || type === 'Selector' || type === 'urltest' || type === 'URLTest';
+  const hasDelay = delay !== undefined && delay > 0;
+  const delayTone = delay === undefined || !delay
+    ? 'bad'
+    : delay < 200
+      ? 'good'
+      : delay < 500
+        ? 'mid'
+        : 'bad';
+  const latencyTone = testState === 'testing'
+    ? 'testing'
+    : testState === 'queued'
+      ? 'queued'
+      : delayTone;
+
   return (
-      <div
+    <div
       onClick={onSelect}
       className={cn(
-        "panel-soft px-4 py-3 transition-colors flex flex-col relative overflow-hidden",
-        sizeClasses,
-        isSelectable ? "cursor-pointer" : "cursor-default",
-        isSelected
-          ? "proxy-node-selected"
-          : "hover:border-[var(--app-stroke-strong)] hover:bg-[var(--app-panel)]/80"
+        "proxy-node",
+        isList ? "proxy-node--list" : "proxy-node--card",
+        !isList && `proxy-node--${size}`,
+        isSelectable ? "cursor-pointer proxy-node--selectable" : "cursor-default",
+        isSelected ? "proxy-node-selected" : ""
       )}
     >
-      <div className="flex items-start justify-between">
-        <div className={cn(
-          "font-medium truncate text-[13px] tracking-tight max-w-[80%]",
-          isSelected ? "text-[var(--app-text)]" : "text-[var(--app-text-secondary)]"
-        )}>
-          {name}
+      <div className="proxy-node-main">
+        <div className="proxy-node-head">
+          <div className="proxy-node-title">
+            {isSelected && (
+              <span className="proxy-node-check">
+                <Check className="w-2.5 h-2.5" strokeWidth={3} />
+              </span>
+            )}
+            <span className="proxy-node-name" title={name}>{name}</span>
+          </div>
         </div>
 
-        {/* 延迟显示 */}
-        {(testState || delay !== undefined) ? (
-          <div className={cn(
-            "text-[12px] font-mono shrink-0",
-            testState === 'testing' ? "text-[var(--app-accent)]" :
-              testState === 'queued' ? "text-[var(--app-text-quaternary)]" :
-                getDelayClass(delay)
-          )}>
-            {testState === 'testing' ? (
-              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-            ) : testState === 'queued' ? (
-              '...'
-            ) : delay && delay > 0 ? (
-              `${delay} ms`
-            ) : (
-              timeoutLabel
-            )}
-          </div>
-        ) : null}
-      </div>
-
-      <div className="mt-auto flex items-center text-[var(--app-text-quaternary)]">
-        <span className="text-[11px] font-medium flex-1">
-          {type}
-          {/* Selector 和 URLTest 类型显示当前选择的节点 */}
+        <div className="proxy-node-foot">
+          <span className="proxy-node-type" title={type}>{type}</span>
           {showCurrentNode && currentNode && (
-            <span className="ml-1 text-[var(--app-text-quaternary)]">
-              ({currentNode})
+            <span className="proxy-node-current" title={currentNode}>
+              <ChevronRight className="w-3 h-3" />
+              {currentNode}
             </span>
           )}
-        </span>
+          {groupLabel && (
+            <span className="proxy-node-group" title={groupLabel}>
+              <Layers className="w-2.5 h-2.5" />
+              {groupLabel}
+            </span>
+          )}
+        </div>
       </div>
+
+      {/* 延迟显示 */}
+      {(testState || delay !== undefined) ? (
+        <div className={cn("proxy-node-latency", `proxy-latency--${latencyTone}`)}>
+          {testState === 'testing' ? (
+            <RefreshCw className="w-3 h-3 animate-spin" />
+          ) : testState === 'queued' ? (
+            '···'
+          ) : (
+            <>
+              <span className="proxy-latency-dot" />
+              {hasDelay ? `${delay} ms` : timeoutLabel}
+            </>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 });
@@ -151,10 +173,20 @@ const { apiUrl, apiSecret } = useApi();
   const [settings, setSettings] = useState<ProxySettings>(DEFAULT_SETTINGS);
 
   const [showTabsPopup, setShowTabsPopup] = useState(false);
+  const tabsScrollRef = useRef<HTMLDivElement>(null);
+  const tabDragRef = useRef({
+    pointerId: -1,
+    startX: 0,
+    startScrollLeft: 0,
+    dragging: false,
+  });
+  const suppressTabClickRef = useRef(false);
+  const [isDraggingTabs, setIsDraggingTabs] = useState(false);
+  const [tabScrollEdges, setTabScrollEdges] = useState({ left: false, right: false, scrollable: false });
 
-  // 搜索相关状态
-  const [isSearchMode, setIsSearchMode] = useState(false);
+  // 搜索相关状态（输入框常驻，存在搜索词时进入搜索模式，避免布局跳动）
   const [searchQuery, setSearchQuery] = useState('');
+  const isSearchMode = searchQuery.trim().length > 0;
 
   const testQueueRef = useRef<Node[]>([]);
   const testingCountRef = useRef(0);
@@ -162,7 +194,6 @@ const { apiUrl, apiSecret } = useApi();
   const activeGroupNameRef = useRef<string>(''); // 用于存储当前活动组名
   const isTestRunningRef = useRef(false); // 防止测试重复触发
   const activeTabRef = useRef<string>(''); // 用于存储当前 activeTab，避免循环依赖
-  const profileIdRef = useRef<string>(''); // 当前配置对应的订阅 ID
   const MAX_CONCURRENT_TESTS = 10; // 最大并发测试数量
 
   // 异步获取 API 数据（延迟和当前选择状态）
@@ -217,9 +248,9 @@ const { apiUrl, apiSecret } = useApi();
     if (switchingRef.current && !force) return;
 
     try {
-      // 从配置文件读取代理组结构
-      const result = await window.ipcRenderer.core.getSelectedProfile();
-      if (!result) {
+      // 从全局配置文件读取代理组结构
+      const config = await window.ipcRenderer.core.getActiveConfig();
+      if (!config) {
         // 配置文件不存在，显示空白
         setGroups([]);
         setSelectedNodes({});
@@ -227,11 +258,9 @@ const { apiUrl, apiSecret } = useApi();
         return;
       }
 
-      const { config } = result;
-      profileIdRef.current = String(result.profile?.id ?? '');
-      const savedSelection = profileIdRef.current
-        ? await window.ipcRenderer.db.getProfileProxySelection(profileIdRef.current)
-        : undefined;
+      const savedSelections = parseProxySelections(
+        await window.ipcRenderer.db.getSetting(PROXY_SELECTIONS_SETTING)
+      );
       const outbounds = config.outbounds || [];
 
       const newGroups: ProxyGroup[] = [];
@@ -259,13 +288,14 @@ const { apiUrl, apiSecret } = useApi();
             newGroups.push({
               name: outbound.tag,
               type: outbound.type,
-              now: outbound.outbounds[0] || nodes[0]?.name,
+              now: outbound.default || outbound.outbounds[0] || nodes[0]?.name,
               nodes
             });
-            // 先用持久化的 outbound tag（仍在本组时）作为兜底，否则使用配置文件顺序
-            newSelected[outbound.tag] = savedSelection && nodes.some((node) => node.name === savedSelection)
-              ? savedSelection
-              : outbound.outbounds[0] || nodes[0]?.name;
+            // 所有 selector 分组都恢复全局保存的选择；节点已失效时回退配置默认
+            const savedNode = savedSelections[outbound.tag];
+            newSelected[outbound.tag] = savedNode && nodes.some((node) => node.name === savedNode)
+              ? savedNode
+              : outbound.default || outbound.outbounds[0] || nodes[0]?.name;
           }
         }
         // urltest 类型的出站也作为代理组
@@ -284,10 +314,10 @@ const { apiUrl, apiSecret } = useApi();
             newGroups.push({
               name: outbound.tag,
               type: outbound.type,
-              now: nodes[0]?.name,
+              now: outbound.default || nodes[0]?.name,
               nodes
             });
-            newSelected[outbound.tag] = nodes[0]?.name;
+            newSelected[outbound.tag] = outbound.default || nodes[0]?.name;
           }
         }
       }
@@ -364,9 +394,12 @@ const { apiUrl, apiSecret } = useApi();
 
     try {
       await selectProxy(apiUrl, apiSecret, groupName, nodeName);
-      if (profileIdRef.current) {
-        await window.ipcRenderer.db.setProfileProxySelection(profileIdRef.current, nodeName);
-      }
+      // 所有 selector 分组的选择都持久化到全局设置(分组名 -> 节点名的 map)
+      const saved = parseProxySelections(
+        await window.ipcRenderer.db.getSetting(PROXY_SELECTIONS_SETTING)
+      );
+      saved[groupName] = nodeName;
+      await window.ipcRenderer.db.setSetting(PROXY_SELECTIONS_SETTING, JSON.stringify(saved));
     } catch (err) {
       console.error('Failed to select proxy', err);
       // 切换失败，恢复之前的状态
@@ -483,9 +516,11 @@ const { apiUrl, apiSecret } = useApi();
 
     if (nodesToTest.length === 0) return;
 
-    // 检查内核是否启动
-    const running = await window.ipcRenderer.core.isRunning();
-    if (!running) {
+    // 检查内核是否可用:直接探测 Clash API(与仪表盘/节点弹窗一致),
+    // 避免 core.isRunning() 无法识别外部/遗留运行或系统服务方式启动的内核
+    try {
+      await fetchProxies(apiUrl, apiSecret);
+    } catch {
       addNotification(t('proxies.coreNotRunning'), 'warning');
       return;
     }
@@ -524,14 +559,6 @@ const { apiUrl, apiSecret } = useApi();
     processQueueRef.current?.();
   }, [groups, activeTab, searchActiveGroup, isSearchMode, searchQuery, displayedSearchNodes, nodeTestState, apiUrl, apiSecret, addNotification]);
 
-  const getDelayClass = useCallback((delay?: number) => {
-    if (delay === undefined) return 'text-[var(--app-danger)]';
-    if (!delay || delay === 0) return 'text-[var(--app-danger)]';
-    if (delay < 200) return 'text-[#22c55e] dark:text-[#4ade80]';
-    if (delay < 500) return 'text-[var(--app-warning)]';
-    return 'text-[var(--app-danger)]';
-  }, []);
-
   // 进入搜索模式时，默认选中第一个组
   useEffect(() => {
     if (isSearchMode && groups.length > 0 && !searchActiveGroup) {
@@ -549,15 +576,6 @@ const { apiUrl, apiSecret } = useApi();
     };
     return densityClasses[settings.layoutDensity];
   }, [settings.layoutDensity]);
-
-  const sizeClasses = useMemo(() => {
-    const sizeMap = {
-      normal: 'h-[96px]',
-      compact: 'h-[76px]',
-      minimal: 'h-[56px]'
-    };
-    return sizeMap[settings.sizeOption];
-  }, [settings.sizeOption]);
 
   const gridCols = useMemo(() => {
     if (settings.viewStyle === 'list') {
@@ -650,6 +668,112 @@ const { apiUrl, apiSecret } = useApi();
     activeTabRef.current = activeTab;
   }, [activeTab]);
 
+  // 更新分组标签栏左右边缘状态（用于渐隐提示与滚动光标）
+  const updateTabScrollEdges = useCallback(() => {
+    const el = tabsScrollRef.current;
+    if (!el) return;
+    const scrollable = el.scrollWidth > el.clientWidth + 1;
+    const left = scrollable && el.scrollLeft > 1;
+    const right = scrollable && el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setTabScrollEdges(prev => (
+      prev.left === left && prev.right === right && prev.scrollable === scrollable
+        ? prev
+        : { left, right, scrollable }
+    ));
+  }, []);
+
+  // 鼠标滚轮在分组标签栏上转换为横向滚动
+  useEffect(() => {
+    const el = tabsScrollRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (delta === 0) return;
+      e.preventDefault();
+      const maxLeft = el.scrollWidth - el.clientWidth;
+      el.scrollLeft = Math.max(0, Math.min(maxLeft, el.scrollLeft + delta));
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [groups.length]);
+
+  // 分组数量或宽度变化时刷新标签栏边缘状态
+  useEffect(() => {
+    const el = tabsScrollRef.current;
+    if (!el) return;
+    updateTabScrollEdges();
+    const observer = new ResizeObserver(updateTabScrollEdges);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [groups, updateTabScrollEdges]);
+
+  // 当前选中分组自动滚动到可视区域内
+  useEffect(() => {
+    const el = tabsScrollRef.current;
+    if (!el) return;
+    const activeEl = el.querySelector<HTMLElement>('.proxy-tab--active');
+    if (!activeEl) return;
+    const elRect = el.getBoundingClientRect();
+    const tabRect = activeEl.getBoundingClientRect();
+    const padding = 12;
+    if (tabRect.left < elRect.left + padding) {
+      el.scrollTo({ left: el.scrollLeft - (elRect.left + padding - tabRect.left), behavior: 'smooth' });
+    } else if (tabRect.right > elRect.right - padding) {
+      el.scrollTo({ left: el.scrollLeft + (tabRect.right - (elRect.right - padding)), behavior: 'smooth' });
+    }
+  }, [groups, isSearchMode, searchActiveGroup, activeTab]);
+
+  // 鼠标按住拖拽标签栏进行横向滑动
+  const handleTabsPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    const el = tabsScrollRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth) return;
+    tabDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startScrollLeft: el.scrollLeft,
+      dragging: false,
+    };
+  }, []);
+
+  const handleTabsPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = tabDragRef.current;
+    const el = tabsScrollRef.current;
+    if (!el || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    if (!drag.dragging) {
+      if (Math.abs(dx) < 5) return;
+      drag.dragging = true;
+      setIsDraggingTabs(true);
+      el.setPointerCapture(e.pointerId);
+    }
+    e.preventDefault();
+    const maxLeft = el.scrollWidth - el.clientWidth;
+    el.scrollLeft = Math.max(0, Math.min(maxLeft, drag.startScrollLeft - dx));
+  }, []);
+
+  const endTabsDrag = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = tabDragRef.current;
+    if (drag.pointerId !== e.pointerId) return;
+    if (drag.dragging) {
+      // 拖拽结束时拦截随后的 click，避免误切换分组
+      suppressTabClickRef.current = true;
+      window.setTimeout(() => { suppressTabClickRef.current = false; }, 0);
+      const el = tabsScrollRef.current;
+      if (el?.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+      setIsDraggingTabs(false);
+    }
+    tabDragRef.current = { pointerId: -1, startX: 0, startScrollLeft: 0, dragging: false };
+  }, []);
+
+  const handleTabsClickCapture = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (!suppressTabClickRef.current) return;
+    suppressTabClickRef.current = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, []);
+
   // 稳定的节点选择回调
   const handleCardSelect = useCallback((groupName: string, nodeName: string, isSelectable: boolean) => {
     handleSelectNode(groupName, nodeName, isSelectable);
@@ -663,23 +787,36 @@ const { apiUrl, apiSecret } = useApi();
   ];
 
   return (
-    <div className="page-shell text-[var(--app-text-secondary)]">
+    <div className="page-shell proxies-page text-[var(--app-text-secondary)]">
 
       <div className="page-header shrink-0 z-20" style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}>
-        <div>
+        <div className="min-w-0">
           <h1 className="page-title">{t('proxies.title')}</h1>
         </div>
         {/* 操作栏放在标题右侧 */}
-        <div className="flex items-center gap-3 flex-wrap justify-end" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
-          <button
-            onClick={testLatency}
-            className="inline-flex items-center gap-2 px-4 py-2 text-[13px] font-semibold rounded-[13px] bg-primary text-primary-foreground shadow-[0_12px_28px_rgba(31,119,255,0.20)] hover:bg-primary/90 transition-all"
-          >
-            <Zap className="w-4 h-4" />
-            {t('proxies.testLatencyGroup')}
-          </button>
+        <div className="flex items-center gap-2.5 flex-wrap justify-end" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+          {/* 搜索框常驻，输入即搜索 */}
+          <div className="proxy-search-wrap">
+            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--app-text-quaternary)] pointer-events-none" />
+            <Input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t('proxies.searchNodes')}
+              className="proxy-search-input"
+              onKeyDown={(e) => { if (e.key === 'Escape') { setSearchQuery(''); setSearchActiveGroup(''); } }}
+            />
+            {searchQuery && (
+              <button
+                onClick={() => { setSearchQuery(''); setSearchActiveGroup(''); }}
+                className="proxy-search-clear"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
 
-          <div className="flex items-center bg-[var(--app-panel-soft)] border border-[var(--app-divider)] rounded-[13px] p-1">
+          <div className="proxy-segmented">
             {sortOptions.map(opt => {
               const Icon = opt.icon;
               return (
@@ -687,10 +824,8 @@ const { apiUrl, apiSecret } = useApi();
                   key={opt.value}
                   onClick={() => setSettings(s => ({ ...s, sortBy: opt.value }))}
                   className={cn(
-                    "inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-[8px] transition-all",
-                    settings.sortBy === opt.value
-                      ? "bg-[var(--app-panel)] text-[var(--app-text)] shadow-[var(--shadow-soft)]"
-                      : "text-[var(--app-text-quaternary)] hover:text-[var(--app-text-secondary)]"
+                    "proxy-segmented-item",
+                    settings.sortBy === opt.value && "proxy-segmented-item--active"
                   )}
                 >
                   <Icon className="w-3.5 h-3.5" />
@@ -700,89 +835,84 @@ const { apiUrl, apiSecret } = useApi();
             })}
           </div>
 
-          {/* 搜索框 - 原地展开 */}
-          {isSearchMode ? (
-            <div className="relative w-[200px] shrink-0">
-              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--app-text-quaternary)] pointer-events-none" />
-              <Input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={t('proxies.searchNodes')}
-                className="pl-9 pr-8 h-9 text-[13px] w-full"
-                autoFocus
-                onKeyDown={(e) => { if (e.key === 'Escape') { setIsSearchMode(false); setSearchQuery(''); setSearchActiveGroup(''); } }}
-                onBlur={() => { if (!searchQuery) { setIsSearchMode(false); setSearchActiveGroup(''); } }}
-              />
-              {searchQuery && (
-                <button
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-full hover:bg-[var(--app-hover)] text-[var(--app-text-quaternary)]"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          ) : (
-            <button
-              onClick={() => setIsSearchMode(true)}
-              className="w-9 h-9 flex items-center justify-center rounded-[11px] border border-[var(--app-divider)] bg-[var(--app-panel)]/70 hover:bg-[var(--app-hover)] transition-colors shrink-0"
-              title={t('proxies.searchNodes')}
-            >
-              <Search className="w-[18px] h-[18px] text-[var(--app-text-secondary)]" />
-            </button>
-          )}
+          <button
+            onClick={testLatency}
+            className="proxy-test-btn"
+          >
+            <Zap className="w-4 h-4" />
+            {t('proxies.testLatencyGroup')}
+          </button>
         </div>
       </div>
 
       <div className="page-content">
         {groups.length === 0 && !initialLoading ? (
-          <div className="empty-state text-[13px]">{t('proxies.noProxies')}</div>
+          <div className="proxy-empty">
+            <div className="proxy-empty-icon">
+              <Inbox className="w-5 h-5" />
+            </div>
+            <div>{t('proxies.noProxies')}</div>
+          </div>
         ) : (
           <>
             {/* 组标签栏 */}
-            <div className="mb-4 shrink-0">
-              <div className="relative flex items-center gap-2">
-                <div className={cn(
-                  "flex gap-2 overflow-x-auto flex-1",
-                  "[&::-webkit-scrollbar]:hidden [-ms-overflow-style:'none'] [scrollbar-width:'none']"
-                )}>
-                  {groups.map(g => {
-                    const isActiveGroup = (isSearchMode ? searchActiveGroup : activeTab) === g.name;
-                    return (
-                      <button
-                        key={g.name}
-                        onClick={() => isSearchMode ? setSearchActiveGroup(g.name) : setActiveTab(g.name)}
-                        className={cn(
-                          "h-8 px-3.5 text-[12px] font-semibold whitespace-nowrap transition-all rounded-full border",
-                          isActiveGroup
-                            ? "border-primary bg-primary text-primary-foreground shadow-[0_8px_18px_rgba(31,119,255,0.22)]"
-                            : "border-[var(--app-divider)] bg-[var(--app-panel)]/55 text-[var(--app-text-tertiary)] hover:border-[var(--app-accent-border)] hover:text-[var(--app-text-secondary)] hover:bg-[var(--app-hover)]"
-                        )}
-                      >
-                        {g.name}
-                      </button>
-                    );
-                  })}
-                </div>
-                {/* 更多组按钮 - 仅普通模式显示 */}
-                {!isSearchMode && (
+            <div className="proxy-tabs-bar shrink-0">
+              <div
+                ref={tabsScrollRef}
+                className={cn(
+                  "proxy-tabs-scroll",
+                  tabScrollEdges.scrollable && "proxy-tabs-scroll--scrollable",
+                  tabScrollEdges.left && "proxy-tabs-scroll--fade-left",
+                  tabScrollEdges.right && "proxy-tabs-scroll--fade-right",
+                  isDraggingTabs && "proxy-tabs-scroll--dragging"
+                )}
+                onScroll={updateTabScrollEdges}
+                onPointerDown={handleTabsPointerDown}
+                onPointerMove={handleTabsPointerMove}
+                onPointerUp={endTabsDrag}
+                onPointerCancel={endTabsDrag}
+                onClickCapture={handleTabsClickCapture}
+              >
+                {groups.map(g => {
+                  const isActiveGroup = (isSearchMode ? searchActiveGroup : activeTab) === g.name;
+                  return (
+                    <button
+                      key={g.name}
+                      onClick={() => isSearchMode ? setSearchActiveGroup(g.name) : setActiveTab(g.name)}
+                      className={cn(
+                        "proxy-tab",
+                        isActiveGroup && "proxy-tab--active"
+                      )}
+                    >
+                      <span className="proxy-tab-name">{g.name}</span>
+                      <span className="proxy-tab-count">{g.nodes.length}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {/* 更多组按钮 - 仅普通模式显示 */}
+              {!isSearchMode && (
+                <>
+                  <span className="proxy-more-divider" />
                   <button
                     onClick={() => setShowTabsPopup(true)}
-                    className="w-8 h-8 flex items-center justify-center rounded-full border border-[var(--app-divider)] bg-[var(--app-panel)]/55 hover:border-[var(--app-accent-border)] hover:bg-[var(--app-hover)] transition-colors shrink-0 z-10 text-[var(--app-text-secondary)]"
+                    className="proxy-more-btn"
                     title={t('proxies.viewAllGroups')}
                   >
                     <MoreVertical className="w-4 h-4" />
                   </button>
-                )}
-              </div>
+                </>
+              )}
             </div>
 
             {/* 节点网格 - 搜索模式和普通模式共用 */}
             <div className={cn("grid", gridCols, layoutClasses)}>
               {isSearchMode && searchQuery.trim() && displayedNodes.length === 0 ? (
                 /* 无搜索结果 */
-                <div className="col-span-full flex items-center justify-center py-20 text-[var(--app-text-tertiary)] text-[13px]">
+                <div className="proxy-empty-noresult">
+                  <div className="proxy-empty-noresult-icon">
+                    <SearchX className="w-5 h-5" />
+                  </div>
                   {t('proxies.noMatchingNodes')}
                 </div>
               ) : (
@@ -795,11 +925,12 @@ const { apiUrl, apiSecret } = useApi();
                     isSelectable={isSelectable}
                     delay={nodeDelays[node.name]}
                     testState={nodeTestState[node.name]}
-                    sizeClasses={sizeClasses}
+                    size={settings.sizeOption}
+                    isList={settings.viewStyle === 'list'}
                     onSelect={() => handleCardSelect(group.name, node.name, isSelectable)}
-                    getDelayClass={getDelayClass}
                     currentNode={(node.type === 'urltest' || node.type === 'URLTest') ? selectedNodes[node.name] : undefined}
-                    timeoutLabel={'Timeout'}
+                    timeoutLabel={t('proxies.timeout')}
+                    groupLabel={isSearchMode && searchQuery.trim() ? group.name : undefined}
                   />
                 ))
               )}
@@ -817,10 +948,10 @@ const { apiUrl, apiSecret } = useApi();
             onClick={() => setShowTabsPopup(false)}
           />
           <div
-            className="fixed right-4 top-[130px] bg-[var(--app-panel)] z-[201] shadow-lg rounded-[12px] border border-[var(--app-divider)] max-w-[280px] p-3"
+            className="proxy-groups-popup"
             style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
           >
-            <div className="flex flex-wrap gap-2">
+            <div className="proxy-groups-popup-grid">
               {groups.map(g => (
                 <button
                   key={g.name}
@@ -829,13 +960,13 @@ const { apiUrl, apiSecret } = useApi();
                     setShowTabsPopup(false);
                   }}
                   className={cn(
-                    "px-3 py-1.5 text-[13px] font-medium rounded-[8px] transition-colors whitespace-nowrap",
-                    activeTab === g.name
-                      ? "text-[var(--app-accent-strong)] bg-[var(--app-accent-soft)]"
-                      : "text-[var(--app-text-secondary)] hover:bg-[var(--app-hover)]"
+                    "proxy-group-option",
+                    activeTab === g.name && "proxy-group-option--active"
                   )}
+                  title={g.name}
                 >
-                  {g.name}
+                  <span className="proxy-group-option-name">{g.name}</span>
+                  <span className="proxy-tab-count">{g.nodes.length}</span>
                 </button>
               ))}
             </div>
@@ -843,8 +974,6 @@ const { apiUrl, apiSecret } = useApi();
         </>,
         document.body
       )}
-
-
 
       <NotificationList notifications={notifications} onRemove={removeNotification} />
     </div>

@@ -6,7 +6,6 @@ import { useDropdownPosition } from '../hooks/useDropdownPosition';
 /* Card removed — 无边框设计，融入页面 */
 import { Button } from '../components/ui/Button';
 import { Switch } from '../components/ui/Switch';
-import { Select } from '../components/ui/Field';
 import { GripVertical, MoreVertical, Plus, Search, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useDebounce } from '../hooks/useDebounce';
@@ -131,7 +130,7 @@ export function PolicyListTable<T extends { id: string; name: string }>({
     const debouncedSearchQuery = useDebounce(searchQuery, 300);
     const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
     const [openDropdownId, setOpenDropdownId] = useState<string | null>(null);
-    const { position: dropdownPosition, calculatePosition } = useDropdownPosition({ menuWidth: 120, menuHeight: 130 });
+    const { position: dropdownPosition, calculatePosition } = useDropdownPosition({ menuWidth: 144, menuHeight: 136 });
     const dropdownButtonRefs = useRef<{ [key: string]: HTMLButtonElement | null }>({});
     const sortableRef = useRef<Sortable | null>(null);
     const listBodyRef = useRef<HTMLDivElement | null>(null);
@@ -189,8 +188,12 @@ export function PolicyListTable<T extends { id: string; name: string }>({
             draggable: '.policy-list-row',
             filter: 'input, button, select, textarea, [role="switch"], .policy-actions-group, .policy-list-row-readonly',
             preventOnFilter: false,
+            forceFallback: true,
+            fallbackOnBody: true,
+            fallbackTolerance: 3,
             ghostClass: 'sortable-ghost',
             chosenClass: 'sortable-chosen',
+            dragClass: 'sortable-drag',
             onEnd: (evt) => {
                 if (evt.oldIndex === evt.newIndex) return;
                 const movedEl = evt.item as HTMLElement;
@@ -208,6 +211,15 @@ export function PolicyListTable<T extends { id: string; name: string }>({
         };
     }, [filteredItems.length, onReorder]);
 
+    // 状态筛选计数
+    const statusCounts = useMemo(() => {
+        let enabled = 0;
+        for (const item of items) {
+            if (getEnabled(item)) enabled += 1;
+        }
+        return { all: items.length, enabled, disabled: items.length - enabled };
+    }, [items, getEnabled]);
+
     // 计算 grid-template-columns
     const gridColumns = useMemo(() => {
         const cols: string[] = [];
@@ -222,9 +234,42 @@ export function PolicyListTable<T extends { id: string; name: string }>({
             cols.push(col.width || 'minmax(80px, 1fr)');
         }
         // 操作列
-        cols.push('72px');
+        cols.push('64px');
         return cols.join(' ');
     }, [onReorder, showIndexColumn, showEnabledColumn, columns]);
+
+    const statusFilters: Array<{ value: 'all' | 'enabled' | 'disabled'; label: string; count: number }> = [
+        { value: 'all', label: t('common.all'), count: statusCounts.all },
+        { value: 'enabled', label: t('common.enabled'), count: statusCounts.enabled },
+        { value: 'disabled', label: t('common.disabled'), count: statusCounts.disabled },
+    ];
+
+    const resetFilters = () => {
+        setSearchQuery('');
+        setStatusFilter('all');
+    };
+
+    const headerRow = (
+        <div className="policy-list-header" style={{ gridTemplateColumns: gridColumns }}>
+            {onReorder && <div className="policy-list-th"></div>}
+            {showIndexColumn && <div className="policy-list-th policy-list-th-center">#</div>}
+            {showEnabledColumn && <div className="policy-list-th policy-list-th-center">{t('policies.tableColEnabled')}</div>}
+            {columns.map((col) => (
+                <div
+                    key={col.id}
+                    className={cn(
+                        "policy-list-th",
+                        col.align === 'center' && "policy-list-th-center",
+                        col.align === 'end' && "policy-list-th-end",
+                        col.thClassName,
+                    )}
+                >
+                    {col.header}
+                </div>
+            ))}
+            <div className="policy-list-th policy-list-th-end">{t('policies.tableColActions')}</div>
+        </div>
+    );
 
     return (
         <div className={cn("policy-list-card flex flex-col flex-1 min-h-0", containerClassName)}>
@@ -233,37 +278,50 @@ export function PolicyListTable<T extends { id: string; name: string }>({
             {/* ---- 工具栏 ---- */}
             <div className="policy-list-toolbar relative z-10 flex items-center justify-between gap-3 px-3.5 py-2.5 shrink-0">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <div className="policy-search-control relative w-[220px] shrink-0">
+                    <div className="policy-search-control relative w-[240px] shrink-0">
                         <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--app-text-quaternary)]" />
                         <input
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
                             placeholder={searchPlaceholder || t('policies.listSearchPlaceholder')}
-                            className="input-field h-8 min-h-8 rounded-lg border-[var(--app-stroke)] bg-[var(--app-panel)] pl-7 pr-7 text-[12px] focus:border-[var(--app-accent-border)]"
+                            className="policy-search-input"
                         />
                         {searchQuery && (
                             <button
+                                type="button"
                                 onClick={() => setSearchQuery('')}
-                                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full hover:bg-[var(--app-hover)] text-[var(--app-text-quaternary)] hover:text-[var(--app-text-secondary)] transition-colors"
+                                className="policy-icon-btn absolute right-1 top-1/2 h-6 w-6 -translate-y-1/2 rounded-md"
+                                aria-label={t('common.clear')}
                             >
                                 <X className="w-3 h-3" />
                             </button>
                         )}
                     </div>
-                    <Select
-                        value={statusFilter}
-                        onChange={(e) => setStatusFilter(e.target.value as 'all' | 'enabled' | 'disabled')}
-                        className="h-8 min-h-8 w-[100px] rounded-lg border-[var(--app-stroke)] bg-[var(--app-panel)] py-1 pl-2.5 pr-7 text-[12px]"
-                    >
-                        <option value="all">{t('common.all')}</option>
-                        <option value="enabled">{t('common.enabled')}</option>
-                        <option value="disabled">{t('common.disabled')}</option>
-                    </Select>
+                    <div className="policy-filter-seg" role="tablist">
+                        {statusFilters.map((filter) => (
+                            <button
+                                key={filter.value}
+                                type="button"
+                                role="tab"
+                                aria-selected={statusFilter === filter.value}
+                                className={cn(
+                                    "policy-filter-seg-btn",
+                                    statusFilter === filter.value && "is-active",
+                                )}
+                                onClick={() => setStatusFilter(filter.value)}
+                            >
+                                <span>{filter.label}</span>
+                                <span className="policy-filter-seg-count">{filter.count}</span>
+                            </button>
+                        ))}
+                    </div>
                     {toolbarLeftExtra}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                     {toolbarRightExtra}
-                    <Button variant="primary" size="sm" className="h-8 rounded-lg px-3 text-[12px] shadow-[0_8px_18px_rgba(31,119,255,0.18)]" onClick={onAdd}><Plus className="w-3.5 h-3.5" />{t(addLabelKey)}</Button>
+                    <Button variant="primary" size="sm" className="policy-add-btn" onClick={onAdd}>
+                        <Plus className="w-3.5 h-3.5" />{t(addLabelKey)}
+                    </Button>
                 </div>
             </div>
 
@@ -273,61 +331,24 @@ export function PolicyListTable<T extends { id: string; name: string }>({
             ) : items.length === 0 ? (
                 <div className="policy-list-container flex-1 min-h-0 overflow-auto flex flex-col">
                     <div className="min-w-fit flex flex-col flex-1">
-                        {/* 列表头 */}
-                        <div className="policy-list-header" style={{ gridTemplateColumns: gridColumns }}>
-                            {onReorder && <div className="policy-list-th"></div>}
-                            {showIndexColumn && <div className="policy-list-th policy-list-th-center">#</div>}
-                            {showEnabledColumn && <div className="policy-list-th policy-list-th-center">{t('policies.tableColEnabled')}</div>}
-                            {columns.map((col) => (
-                                <div
-                                    key={col.id}
-                                    className={cn(
-                                        "policy-list-th",
-                                        col.align === 'center' && "policy-list-th-center",
-                                        col.align === 'end' && "policy-list-th-end",
-                                        col.thClassName,
-                                    )}
-                                >
-                                    {col.header}
-                                </div>
-                            ))}
-                            <div className="policy-list-th policy-list-th-end">{t('policies.tableColActions')}</div>
-                        </div>
-
-                        {/* 空数据区域 */}
-                        <div className="policy-list-scroll flex-1 min-h-0 overflow-y-auto">
-                            <div className="policy-list-body" ref={setListBodyNode}></div>
+                        {headerRow}
+                        <div className="policy-empty-state">
+                            <p>{t('common.noData')}</p>
                         </div>
                     </div>
                 </div>
             ) : filteredItems.length === 0 ? (
-                <div className="policy-empty-state flex min-h-[180px] flex-col items-center justify-center py-8 text-center">
-                    <Search className="h-5 w-5 text-[var(--app-text-quaternary)]" />
-                    <p className="mt-2 text-[12px] text-[var(--app-text-quaternary)]">{noMatchText || t('policies.noMatchingPolicies')}</p>
+                <div className="policy-empty-state">
+                    <Search className="h-5 w-5" />
+                    <p>{noMatchText || t('policies.noMatchingPolicies')}</p>
+                    <button type="button" className="policy-reset-btn" onClick={resetFilters}>
+                        {t('common.resetFilter')}
+                    </button>
                 </div>
             ) : (
                 <div className="policy-list-container flex-1 min-h-0 overflow-auto flex flex-col">
                     <div className="min-w-fit flex flex-col flex-1">
-                        {/* 列表头 */}
-                        <div className="policy-list-header" style={{ gridTemplateColumns: gridColumns }}>
-                            {onReorder && <div className="policy-list-th"></div>}
-                            {showIndexColumn && <div className="policy-list-th policy-list-th-center">#</div>}
-                            {showEnabledColumn && <div className="policy-list-th policy-list-th-center">{t('policies.tableColEnabled')}</div>}
-                            {columns.map((col) => (
-                                <div
-                                    key={col.id}
-                                    className={cn(
-                                        "policy-list-th",
-                                        col.align === 'center' && "policy-list-th-center",
-                                        col.align === 'end' && "policy-list-th-end",
-                                        col.thClassName,
-                                    )}
-                                >
-                                    {col.header}
-                                </div>
-                            ))}
-                            <div className="policy-list-th policy-list-th-end">{t('policies.tableColActions')}</div>
-                        </div>
+                        {headerRow}
 
                         {/* 可滚动的数据区域 */}
                         <div className="policy-list-scroll flex-1 min-h-0 overflow-y-auto">
@@ -355,7 +376,7 @@ export function PolicyListTable<T extends { id: string; name: string }>({
                                     {onReorder && (
                                         <div className="policy-list-cell policy-list-cell-drag">
                                             {!readonly && (
-                                                <div className="drag-handle sortable-handle inline-flex h-6 w-6 cursor-grab items-center justify-center rounded text-[var(--app-text-tertiary)] transition-all hover:bg-[var(--app-hover)] hover:text-[var(--app-accent-strong)] active:cursor-grabbing">
+                                                <div className="policy-icon-btn policy-drag-handle sortable-handle">
                                                     <GripVertical className="w-3 h-3" />
                                                 </div>
                                             )}
@@ -391,7 +412,7 @@ export function PolicyListTable<T extends { id: string; name: string }>({
                                                 "policy-list-cell",
                                                 col.align === 'center' && "policy-list-cell-center",
                                                 col.align === 'end' && "policy-list-cell-end",
-                                                !enabled && "opacity-60",
+                                                !enabled && "is-disabled",
                                                 col.nowrap && "policy-list-cell-nowrap",
                                             )}
                                         >
@@ -413,7 +434,7 @@ export function PolicyListTable<T extends { id: string; name: string }>({
                                                     type="button"
                                                     ref={(el) => { dropdownButtonRefs.current[item.id] = el; }}
                                                     onClick={(e) => { e.stopPropagation(); handleOpenDropdown(e, item.id); }}
-                                                    className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--app-text-quaternary)] opacity-70 transition-all hover:bg-[var(--app-hover)] hover:text-[var(--app-text)] hover:opacity-100"
+                                                    className="policy-icon-btn"
                                                     title={t('logs.more')}
                                                 >
                                                     <MoreVertical className="h-3 w-3" />

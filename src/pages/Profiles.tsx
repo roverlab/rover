@@ -2,16 +2,17 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useDropdownPosition } from '../hooks/useDropdownPosition';
-import { Download, RefreshCw, Plus, MoreVertical, Trash2, Loader2, Edit2, FileText, Layers, GripVertical, X, Link, Search, Clock, Inbox } from 'lucide-react';
+import { Download, RefreshCw, Plus, MoreVertical, Trash2, Loader2, Edit2, FileText, GripVertical, X, Search, Clock, Inbox, Activity, Globe, CalendarClock, History } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Field';
 import { Badge, Card } from '../components/ui/Surface';
+import { RowDropdown } from '../components/ui/RowDropdown';
 import { useNotificationState, NotificationList, useConfirm } from '../components/ui/Notification';
 import { formatRelativeTime } from '../shared/date-utils';
-import { GroupEditor } from './Profiles/components/GroupEditor';
 import { ViewConfigModal } from '../components/ui/ViewConfigModal';
+import { ProfileNodesModal } from '../components/ProfileNodesModal';
 import Sortable from 'sortablejs';
 import './Profiles.css';
 
@@ -38,7 +39,6 @@ interface Profile {
   type: 'remote' | 'local';
   url: string;
   path: string;
-  selected: number;
   last_update: string;
   /** 更新间隔（秒），0 或 undefined 表示不自动更新 */
   updateInterval?: number;
@@ -64,7 +64,24 @@ function formatExpire(expire: number, t: (key: string) => string): string {
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const d = String(date.getDate()).padStart(2, '0');
 
-  return `${y}-${m}-${d}`;;
+  return `${y}-${m}-${d}`;
+}
+
+/** 提取订阅地址的主机名，解析失败时原样返回 */
+function getProfileHost(url?: string): string {
+  if (!url) return '';
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+/** 提取本地配置文件名 */
+function getProfileFileName(path?: string): string {
+  if (!path) return '';
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || path;
 }
 
 interface ProfilesProps {
@@ -90,16 +107,14 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
   const [editingContentProfile, setEditingContentProfile] = useState<Profile | null>(null);
   const [editContent, setEditContent] = useState('');
   const [contentLoading, setContentLoading] = useState(false);
+  const [viewingNodesProfile, setViewingNodesProfile] = useState<Profile | null>(null);
 
   const [openDropdownId, setOpenDropdownId] = useState<string | null>(null);
-  const { position: dropdownPosition, calculatePosition } = useDropdownPosition({ menuWidth: 144, menuHeight: 160 });
+  const { position: dropdownPosition, calculatePosition } = useDropdownPosition({ menuWidth: 144, menuHeight: 190 });
   const dropdownButtonRefs = useRef<{ [key: string]: HTMLButtonElement | null }>({});
 
   // 搜索状态
   const [searchQuery, setSearchQuery] = useState('');
-
-  // 分组编辑器状态
-  const [editingGroupProfile, setEditingGroupProfile] = useState<Profile | null>(null);
 
   // 拖拽排序相关
   const gridRef = useRef<HTMLDivElement>(null);
@@ -162,46 +177,22 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
     loadProfiles();
   }, [refreshSeed]);
 
-  const handleSelect = async (id: string) => {
-    // 检查是否已经在选中状态，如果已选中则不做任何操作
-    const currentSelected = profiles.find(p => p.selected === 1);
-    if (currentSelected && currentSelected.id === id) {
-        return; // 已经是当前选中的配置，不进行任何操作
-    }
-
+  const refreshGroups = async () => {
+    await loadProfiles();
     try {
-      await window.ipcRenderer.db.selectProfile(id);
-      setProfiles(prev => prev.map(p => ({
-        ...p,
-        selected: p.id === id ? 1 : 0
-      })));
-
-      // 触发代理页面刷新
-      setRefreshSeed(prev => prev + 1);
-
-      // Regenerate config.json when switching profiles（写入时若内核运行中会自动重启）
-      window.ipcRenderer.core.generateConfig();
+      await window.ipcRenderer.core.generateConfig();
     } catch (err: any) {
-      console.error('Failed to select/switch profile', err);
-      addNotification(`Failed to select: ${err.message}`, 'error');
+      addNotification(`订阅已保存，全局分组未更新：${err.message}`, 'error');
     }
   };
 
   const handleUpdate = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
     
-    // 检查当前配置是否是激活状态
-    const isActiveProfile = profiles.find(p => p.id === id)?.selected === 1;
-    
     setUpdatingId(id);
     try {
       await window.ipcRenderer.core.updateProfile(id);
-      await loadProfiles();
-      
-      // 如果更新的是当前激活的配置，需要重新生成 config.json（写入时若内核运行中会自动重启）
-      if (isActiveProfile) {
-        window.ipcRenderer.core.generateConfig();
-      }
+      await refreshGroups();
       
       addNotification(t('profiles.profileUpdated'));
     } catch (err: any) {
@@ -219,19 +210,11 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
 
   const handleDownloadFromUrl = async (url: string) => {
     if (!url || loading) return;
-    const hadNoProfiles = profiles.length === 0;
     setLoading(true);
     try {
-      const profileId = await window.ipcRenderer.core.addSubscriptionProfile(url);
+      await window.ipcRenderer.core.addSubscriptionProfile(url);
       setUrlInput('');
-      await loadProfiles();
-      // 没有 profile 时添加后自动选中
-      if (hadNoProfiles && profileId) {
-        await window.ipcRenderer.db.selectProfile(profileId);
-        await loadProfiles();
-        window.ipcRenderer.core.generateConfig();
-        setRefreshSeed(prev => prev + 1); // 触发代理、策略等页面刷新
-      }
+      await refreshGroups();
       addNotification(t('profiles.profileAdded'));
     } catch (err) {
       console.error('Failed to add subscription', err);
@@ -250,16 +233,9 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
 
   const handleImportLocal = async () => {
     try {
-      const hadNoProfiles = profiles.length === 0;
       const profileId = await window.ipcRenderer.core.importLocalProfile();
       if (profileId) {
-        await loadProfiles();
-        // 没有 profile 时添加后自动选中
-        if (hadNoProfiles) {
-          await window.ipcRenderer.db.selectProfile(profileId);
-          await loadProfiles();
-          window.ipcRenderer.core.generateConfig();
-        }
+        await refreshGroups();
         addNotification(t('profiles.profileImported'));
       }
     } catch (err: any) {
@@ -268,10 +244,8 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
     }
   };
 
-  const handleDelete = async (e: React.MouseEvent, id: string) => {
-    e.stopPropagation();
+  const handleDelete = async (id: string) => {
     setOpenDropdownId(null);
-    const deletedWasSelected = profiles.find(p => p.id === id)?.selected === 1;
     const confirmed = await confirm({
       title: t('profiles.deleteConfirm'),
       message: t('profiles.deleteConfirmMessage'),
@@ -283,14 +257,11 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
     try {
       await window.ipcRenderer.db.deleteProfile(id);
       const remaining = await window.ipcRenderer.db.getProfiles();
-      // 删除当前使用的配置时，自动选中剩余的第一个
-      if (deletedWasSelected && remaining.length > 0) {
-        const firstId = remaining[0].id;
-        await window.ipcRenderer.db.selectProfile(firstId);
-        window.ipcRenderer.core.generateConfig();
+      if (remaining.length) await refreshGroups();
+      else {
+        await loadProfiles();
+        if (await window.ipcRenderer.core.isRunning()) await window.ipcRenderer.core.stop();
       }
-      if (deletedWasSelected) setRefreshSeed(prev => prev + 1); // 删除的是当前选中配置时，触发代理、策略等页面刷新
-      await loadProfiles();
       addNotification(t('profiles.profileDeleted'));
     } catch (err) {
       console.error('Failed to delete profile', err);
@@ -298,8 +269,7 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
     }
   };
 
-  const openEditDetails = (e: React.MouseEvent, profile: Profile) => {
-    e.stopPropagation();
+  const openEditDetails = (profile: Profile) => {
     setEditingProfile(profile);
     setEditName(profile.name);
     setEditUrl(profile.url || '');
@@ -308,29 +278,32 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
 
   const handleSaveDetails = async () => {
     if (!editingProfile) return;
+    const trimmedName = editName.trim();
+    // 订阅名称会作为节点前缀，必须非空且唯一（新建远程时留空则由系统自动命名）。
+    if (trimmedName && profiles.some(p => p.id !== editingProfile.id && p.name.trim() === trimmedName)) {
+      addNotification(t('profiles.nameDuplicate'), 'error');
+      return;
+    }
+    // 添加/编辑订阅都必须手动填写名称，不再自动使用域名或文件名命名。
+    if (!trimmedName) {
+      addNotification(t('profiles.nameRequired'), 'error');
+      return;
+    }
     try {
       // 新建远程配置
       if (editingProfile.id === '__new_remote__') {
         if (!editUrl.trim()) return;
-        const hadNoProfiles = profiles.length === 0;
         setLoading(true);
         try {
           const profileId = await window.ipcRenderer.core.addSubscriptionProfile(editUrl.trim());
-          // 更新名称和间隔（如果用户填写了）
-          if (editName.trim() || editInterval) {
-            try {
-              await window.ipcRenderer.db.updateProfileDetails(profileId, editName.trim() || undefined, editUrl.trim(), editInterval);
-            } catch {
-              // 忽略更新失败
-            }
+          // 使用用户手动填写的订阅名称和更新间隔
+          try {
+            await window.ipcRenderer.db.updateProfileDetails(profileId, trimmedName, editUrl.trim(), editInterval || undefined);
+          } catch (err: any) {
+            console.error('Failed to update new profile details', err);
+            addNotification(err?.message || t('profiles.updateFailed'), 'error');
           }
-          await loadProfiles();
-          if (hadNoProfiles && profileId) {
-            await window.ipcRenderer.db.selectProfile(profileId);
-            await loadProfiles();
-            window.ipcRenderer.core.generateConfig();
-            setRefreshSeed(prev => prev + 1);
-          }
+          await refreshGroups();
           addNotification(t('profiles.profileAdded'));
         } catch (err: any) {
           console.error('Failed to add subscription', err);
@@ -342,9 +315,9 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
         setEditingProfile(null);
         return;
       }
-      // 编辑已有配置
-      await window.ipcRenderer.db.updateProfileDetails(editingProfile.id, editName, editUrl, editInterval);
-      await loadProfiles();
+      // 编辑已有配置；名称会改变节点 tag 前缀，需要重新生成配置
+      await window.ipcRenderer.db.updateProfileDetails(editingProfile.id, trimmedName, editUrl, editInterval);
+      await refreshGroups();
       addNotification(t('profiles.profileUpdated'));
       setEditingProfile(null);
     } catch (err: any) {
@@ -353,8 +326,7 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
     }
   };
 
-  const openEditContent = async (e: React.MouseEvent, profile: Profile) => {
-    e.stopPropagation();
+  const openEditContent = async (profile: Profile) => {
     setEditingContentProfile(profile);
     setEditContent('');
     setContentLoading(true);
@@ -403,6 +375,13 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
       console.error('Failed to update profiles order:', err);
       addNotification(t('profiles.reorderFailed'), 'error');
       loadProfiles(); // 恢复原始顺序
+      return;
+    }
+    // 顺序已保存成功；配置重建失败只记录日志，不误报排序失败
+    try {
+      await window.ipcRenderer.core.generateConfig();
+    } catch (err) {
+      console.error('Failed to regenerate config after reorder:', err);
     }
   }, [addNotification, t]);
 
@@ -416,8 +395,12 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
     sortableRef.current = Sortable.create(gridRef.current, {
       animation: 200,
       handle: '.drag-handle',
+      forceFallback: true,
+      fallbackOnBody: true,
+      fallbackTolerance: 3,
       ghostClass: 'sortable-ghost',
       chosenClass: 'sortable-chosen',
+      dragClass: 'sortable-drag',
       onEnd: (evt) => {
         if (evt.oldIndex === evt.newIndex) return;
         const currentProfiles = profilesRef.current;
@@ -446,10 +429,28 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
 
   // 统计信息
   const filteredProfiles = profiles.filter(p => !searchQuery.trim() || p.name.toLowerCase().includes(searchQuery.toLowerCase()) || (p.url && p.url.toLowerCase().includes(searchQuery.toLowerCase())));
-  const hasSelected = profiles.some(p => p.selected === 1);
+  const trimmedEditName = editName.trim();
+  const editNameConflict = !!editingProfile && trimmedEditName !== '' &&
+    profiles.some(p => p.id !== editingProfile.id && p.name.trim() === trimmedEditName);
+  const editNameMissing = !!editingProfile && trimmedEditName === '';
+
+  const openNewRemote = () => {
+    setEditingProfile({
+      id: '__new_remote__',
+      name: '',
+      type: 'remote',
+      url: '',
+      path: '',
+      last_update: '',
+      updateInterval: 0,
+    } as Profile);
+    setEditName('');
+    setEditUrl('');
+    setEditInterval(0);
+  };
 
   return (
-    <div className="page-shell relative overflow-hidden">
+    <div className="page-shell relative overflow-hidden profiles-page">
           {/* Notification - 使用 Portal 渲染到 body，避免被弹窗遮挡 */}
       <NotificationList notifications={notifications} onRemove={removeNotification} />
 
@@ -457,10 +458,8 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
         <div className="min-w-0 shrink-0" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
           <h1 className="page-title">{t('profiles.title')}</h1>
           <div className="flex items-center gap-3 mt-1.5">
-            <span className={cn("profile-status-dot", hasSelected ? "" : "profile-status-dot-inactive")} />
-            <span className="text-[12px] text-[var(--app-text-tertiary)]">
-              {hasSelected ? profiles.find(p => p.selected === 1)?.name : t('profiles.noActiveProfile')}
-            </span>
+            <span className={cn("profile-status-dot", !profiles.length && "profile-status-dot-inactive")} />
+            <span className="text-[12px] text-[var(--app-text-tertiary)]">全部订阅参与分组</span>
             <span className="mx-0.5 h-3 w-px bg-[var(--app-stroke)]" />
             <span className="text-[11px] text-[var(--app-text-quaternary)]">{t('profiles.subscriptionCount')}</span>
             <Badge tone="accent" className="h-5 px-1.5 text-[10px]">{profiles.length}</Badge>
@@ -472,57 +471,42 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
           </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
-          <div className="relative w-full min-w-0 max-w-52 sm:w-auto">
-            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--app-text-quaternary)] shrink-0" />
+        <div className="flex items-center gap-2.5 flex-wrap" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+          <div className="profile-search-wrap">
+            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--app-text-quaternary)] shrink-0 pointer-events-none" />
             <Input
               type="text"
               placeholder={t('profiles.search')}
-              className="pl-8 text-[12px] w-full min-w-0 pr-7 h-8"
+              className="profile-search-input"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Escape') setSearchQuery(''); }}
             />
             {searchQuery && (
               <button
                 onClick={() => setSearchQuery('')}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded-full hover:bg-[var(--app-hover)] text-[var(--app-text-quaternary)] hover:text-[var(--app-text-secondary)] transition-colors"
+                className="profile-search-clear"
               >
                 <X className="w-3 h-3" />
               </button>
             )}
           </div>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => {
-              setEditingProfile({
-                id: '__new_remote__',
-                name: '',
-                type: 'remote',
-                url: '',
-                path: '',
-                selected: 0,
-                last_update: '',
-                updateInterval: 0,
-              } as Profile);
-              setEditName('');
-              setEditUrl('');
-              setEditInterval(0);
-            }}
-            className="h-8 rounded-md px-3 text-[12px] shadow-[0_8px_18px_rgba(31,119,255,0.15)]"
+          <button
+            type="button"
+            onClick={openNewRemote}
+            className="profile-action-btn profile-action-btn--primary"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-4 h-4" />
             <span>{t('profiles.addRemote')}</span>
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
+          </button>
+          <button
+            type="button"
             onClick={handleImportLocal}
-            className="h-8 rounded-md border-[var(--app-stroke)] bg-[var(--app-panel)]/75 px-3 text-[12px] shadow-none"
+            className="profile-action-btn profile-action-btn--secondary"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-4 h-4" />
             <span>{t('profiles.importLocal')}</span>
-          </Button>
+          </button>
         </div>
       </div>
 
@@ -535,202 +519,211 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
               </div>
               <p className="profile-empty-title">{t('profiles.emptyTitle')}</p>
               <p className="profile-empty-desc">{t('profiles.emptyDesc')}</p>
-              <div className="flex items-center gap-2 mt-3">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() => {
-                    setEditingProfile({
-                      id: '__new_remote__',
-                      name: '',
-                      type: 'remote',
-                      url: '',
-                      path: '',
-                      selected: 0,
-                      last_update: '',
-                      updateInterval: 0,
-                    } as Profile);
-                    setEditName('');
-                    setEditUrl('');
-                    setEditInterval(0);
-                  }}
-                  className="h-8 rounded-md px-4 text-[12px] shadow-[0_8px_18px_rgba(31,119,255,0.15)]"
+              <div className="flex items-center gap-2.5 mt-4">
+                <button
+                  type="button"
+                  onClick={openNewRemote}
+                  className="profile-action-btn profile-action-btn--primary"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-4 h-4" />
                   <span>{t('profiles.addRemote')}</span>
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
+                </button>
+                <button
+                  type="button"
                   onClick={handleImportLocal}
-                  className="h-8 rounded-md border-[var(--app-stroke)] bg-[var(--app-panel)]/75 px-4 text-[12px] shadow-none"
+                  className="profile-action-btn profile-action-btn--secondary"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-4 h-4" />
                   <span>{t('profiles.importLocal')}</span>
-                </Button>
+                </button>
               </div>
             </div>
           ) : (
-            <div ref={gridRef} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 profile-grid-inner">
-              {filteredProfiles.map((profile) => (
-              <Card
-                key={profile.id}
-                data-id={profile.id}
-                onClick={() => handleSelect(profile.id)}
-                className={cn(
-                  "profile-card transition-all duration-200 flex flex-col relative overflow-hidden",
-                  profile.selected
-                    ? "profile-card-selected"
-                    : ""
-                )}
-              >
-                <div className="profile-card-inner">
-                  {/* 卡片头部 */}
-                  <div className="profile-card-header">
-                    <div className="flex items-center gap-2 min-w-0 pr-1">
-                      {/* 拖拽手柄 */}
-                      <div className="drag-handle sortable-handle flex-shrink-0 cursor-grab active:cursor-grabbing text-[var(--app-text-quaternary)] hover:text-[var(--app-text-secondary)] transition-colors">
-                        <GripVertical className="w-4 h-4" />
+            <div ref={gridRef} className="profile-grid-inner">
+              {filteredProfiles.map((profile) => {
+                const userinfo = profile.subscriptionUserinfo;
+                const used = userinfo ? userinfo.upload + userinfo.download : 0;
+                const total = userinfo?.total ?? 0;
+                const percent = total > 0 ? Math.min(100, (used / total) * 100) : 0;
+                const subText = profile.type === 'remote'
+                  ? getProfileHost(profile.url)
+                  : getProfileFileName(profile.path);
+                return (
+                <Card
+                  key={profile.id}
+                  data-id={profile.id}
+                  className="profile-card flex flex-col relative overflow-hidden"
+                >
+                  <div className="profile-card-inner">
+                    {/* 卡片头部 */}
+                    <div className="profile-card-header">
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        {/* 拖拽手柄 */}
+                        <div className="drag-handle sortable-handle profile-drag-handle cursor-grab active:cursor-grabbing">
+                          <GripVertical className="w-4 h-4" />
+                        </div>
+                        <div className={cn(
+                          "profile-type-icon",
+                          profile.type === 'remote' ? "profile-type-icon--remote" : "profile-type-icon--local"
+                        )}>
+                          {profile.type === 'remote'
+                            ? <Globe className="w-4 h-4" />
+                            : <FileText className="w-4 h-4" />}
+                        </div>
+                        <div className="profile-title-wrap">
+                          <h3 className="profile-card-title" title={profile.name}>{profile.name}</h3>
+                          {subText && (
+                            <div className="profile-card-sub" title={subText}>{subText}</div>
+                          )}
+                        </div>
                       </div>
-                      <h3 className={cn(
-                        "font-medium text-[14px] truncate transition-colors",
-                        profile.selected === 1 ? "text-[var(--app-text)]" : "text-[var(--app-text)]"
-                      )}>{profile.name}</h3>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="text-[var(--app-text-quaternary)] hover:text-[var(--app-text-secondary)] relative z-50 h-6 w-6"
-                        ref={(el) => { dropdownButtonRefs.current[profile.id] = el; }}
-                        onClick={(e) => handleOpenDropdown(e, profile.id)}
-                      >
-                        <MoreVertical className="w-3.5 h-3.5" />
-                      </Button>
-                    </div>
-
-                    {/* Dropdown Menu */}
-                    {openDropdownId === profile.id && createPortal(
-                      <motion.div
-                        initial={{ opacity: 0, scale: 0.95, y: -5 }}
-                        animate={{ opacity: 1, scale: 1, y: 0 }}
-                        exit={{ opacity: 0, scale: 0.95, y: -5 }}
-                        transition={{ duration: 0.15 }}
-                        className="dropdown-menu fixed bg-[var(--app-panel)] border border-[var(--app-stroke)] rounded-[12px] shadow-[var(--shadow-elevated)] overflow-hidden z-[200] flex flex-col py-1.5 w-36"
-                        style={{ top: dropdownPosition.top, left: dropdownPosition.left }}
-                        onClick={(e) => e.stopPropagation()}
-                      >
+                      <div className="flex items-center shrink-0">
                         <button
-                          className="flex items-center px-3 py-1.5 text-[12px] text-[var(--app-text-secondary)] hover:bg-[var(--app-bg-secondary)] hover:text-[var(--app-text)] transition-colors text-left w-full"
-                          onClick={(e) => {
-                            setOpenDropdownId(null);
-                            openEditDetails(e, profile);
-                          }}
+                          type="button"
+                          className="profile-more-btn relative z-50"
+                          ref={(el) => { dropdownButtonRefs.current[profile.id] = el as HTMLButtonElement | null; }}
+                          onClick={(e) => handleOpenDropdown(e, profile.id)}
+                          aria-label={t('profiles.edit')}
                         >
-                          <Edit2 className="w-3.5 h-3.5 mr-2" />
-                          {t('profiles.edit')}
+                          <MoreVertical className="w-4 h-4" />
                         </button>
-                        <button
-                          className="flex items-center px-3 py-1.5 text-[12px] text-[var(--app-text-secondary)] hover:bg-[var(--app-bg-secondary)] hover:text-[var(--app-text)] transition-colors text-left w-full"
-                          onClick={(e) => {
-                            setOpenDropdownId(null);
-                            openEditContent(e, profile);
-                          }}
-                        >
-                          <FileText className="w-3.5 h-3.5 mr-2" />
-                          {t('profiles.view')}
-                        </button>
-                        <button
-                          className="flex items-center px-3 py-1.5 text-[12px] text-[var(--app-text-secondary)] hover:bg-[var(--app-bg-secondary)] hover:text-[var(--app-text)] transition-colors text-left w-full"
-                          onClick={() => {
-                            setOpenDropdownId(null);
-                            setEditingGroupProfile(profile);
-                          }}
-                        >
-                          <Layers className="w-3.5 h-3.5 mr-2" />
-                          {t('profiles.customGroups')}
-                        </button>
-                        <div className="mx-2 my-1 border-t border-[var(--app-divider)]" />
-                        <button
-                          className="flex items-center px-3 py-1.5 text-[12px] text-[var(--app-danger)] hover:bg-[rgba(177,79,94,0.08)] transition-colors text-left w-full"
-                          onClick={(e) => {
-                            setOpenDropdownId(null);
-                            handleDelete(e, profile.id);
-                          }}
-                        >
-                          <Trash2 className="w-3.5 h-3.5 mr-2" />
-                          {t('profiles.delete')}
-                        </button>
-                      </motion.div>,
-                      document.body
-                    )}
-                  </div>
-
-                  {/* 卡片信息区域 */}
-                  <div className="profile-card-body">
-                    {/* 节点数 & 更新间隔 */}
-                    <div className="flex items-center gap-4">
-                      <div className="profile-info-row">
-                        <Link className="w-3 h-3" />
-                        <span className="profile-info-value font-medium text-[var(--app-text-secondary)]">{nodeCounts[profile.id] ?? 0}</span>
-                        <span className="text-[10px] text-[var(--app-text-quaternary)]">{t('profiles.nodes')}</span>
                       </div>
-                      {profile.type === 'remote' && profile.updateInterval ? (
-                        <div className="profile-info-row">
-                          <Clock className="w-3 h-3" />
-                          <span className="profile-info-value">{formatInterval(profile.updateInterval, t)}</span>
-                        </div>
-                      ) : null}
+
+                      {/* Dropdown Menu */}
+                      {openDropdownId === profile.id && (
+                        <RowDropdown
+                          position={dropdownPosition}
+                          items={[
+                            {
+                              key: 'edit',
+                              label: t('profiles.edit'),
+                              icon: <Edit2 />,
+                              onClick: () => {
+                                setOpenDropdownId(null);
+                                openEditDetails(profile);
+                              },
+                            },
+                            {
+                              key: 'view',
+                              label: t('profiles.view'),
+                              icon: <FileText />,
+                              onClick: () => {
+                                setOpenDropdownId(null);
+                                openEditContent(profile);
+                              },
+                            },
+                            {
+                              key: 'nodes',
+                              label: t('profiles.viewNodes'),
+                              icon: <Activity />,
+                              onClick: () => {
+                                setOpenDropdownId(null);
+                                setViewingNodesProfile(profile);
+                              },
+                            },
+                            {
+                              key: 'delete',
+                              label: t('profiles.delete'),
+                              icon: <Trash2 />,
+                              tone: 'danger',
+                              dividerBefore: true,
+                              onClick: () => {
+                                setOpenDropdownId(null);
+                                handleDelete(profile.id);
+                              },
+                            },
+                          ]}
+                        />
+                      )}
                     </div>
 
-                    {/* 流量信息 */}
-                    {profile.subscriptionUserinfo ? (
-                      <>
-                        <div className="profile-usage-bar">
-                          <div
-                            className="profile-usage-bar-fill"
-                            style={{
-                              width: `${Math.min(100, profile.subscriptionUserinfo.total > 0 ? ((profile.subscriptionUserinfo.upload + profile.subscriptionUserinfo.download) / profile.subscriptionUserinfo.total) * 100 : 0)}%`,
-                              background: 'linear-gradient(90deg, #3b82f6, #6366f1)',
-                            }}
-                          />
-                        </div>
-                        <div className="profile-usage-text" title={`${t('profiles.used')} ${formatBytes(profile.subscriptionUserinfo.upload + profile.subscriptionUserinfo.download)} / ${t('profiles.total')} ${formatBytes(profile.subscriptionUserinfo.total)} · ${formatExpire(profile.subscriptionUserinfo.expire, t)}`}>
-                          {t('profiles.used')} {formatBytes(profile.subscriptionUserinfo.upload + profile.subscriptionUserinfo.download)} / {t('profiles.total')} {formatBytes(profile.subscriptionUserinfo.total)} · {formatExpire(profile.subscriptionUserinfo.expire, t)}
-                        </div>
-                      </>
-                    ) : null}
-                  </div>
+                    {/* 卡片信息区域 */}
+                    <div className="profile-card-body">
+                      {/* 节点数 & 更新间隔 */}
+                      <div className="profile-stat-row">
+                        <button
+                          type="button"
+                          className="profile-stat-chip profile-stat-chip--clickable"
+                          onClick={() => setViewingNodesProfile(profile)}
+                          title={t('profiles.viewNodes')}
+                        >
+                          <Activity className="w-3 h-3" />
+                          <strong>{nodeCounts[profile.id] ?? 0}</strong>
+                          <span>{t('profiles.nodes')}</span>
+                        </button>
+                        {profile.type === 'remote' && profile.updateInterval ? (
+                          <div className="profile-stat-chip">
+                            <Clock className="w-3 h-3" />
+                            <span>{formatInterval(profile.updateInterval, t)}</span>
+                          </div>
+                        ) : null}
+                      </div>
 
-                  {/* 分隔线 */}
-                  <div className="profile-card-divider mt-auto" />
-
-                  {/* 卡片底部 */}
-                  <div className="profile-card-footer">
-                    <div className="text-[11px] text-[var(--app-text-quaternary)]">
-                      <span>{t('profiles.lastUpdate')}: {profile.last_update ? formatRelativeTime(profile.last_update) : t('profiles.never')}</span>
+                      {/* 流量信息 */}
+                      {userinfo ? (
+                        <div
+                          className="profile-usage-block"
+                          title={`${t('profiles.used')} ${formatBytes(used)} / ${t('profiles.total')} ${formatBytes(total)} · ${formatExpire(userinfo.expire, t)}`}
+                        >
+                          <div className="profile-usage-header">
+                            <span>{t('profiles.used')} {formatBytes(used)} / {t('profiles.total')} {formatBytes(total)}</span>
+                            <span className="profile-usage-percent">{percent.toFixed(total > 0 ? 1 : 0)}%</span>
+                          </div>
+                          <div className="profile-usage-bar">
+                            <div
+                              className="profile-usage-bar-fill"
+                              style={{ width: `${percent}%` }}
+                            />
+                          </div>
+                          <div className="profile-usage-meta">
+                            <span className="profile-usage-expire">
+                              <CalendarClock className="w-3 h-3" />
+                              {formatExpire(userinfo.expire, t)}
+                            </span>
+                          </div>
+                        </div>
+                      ) : (
+                        (profile.url || profile.path) && (
+                          <div className="profile-source-line" title={profile.url || profile.path}>
+                            {profile.type === 'remote'
+                              ? <Globe className="w-3 h-3" />
+                              : <FileText className="w-3 h-3" />}
+                            <span>{profile.url || profile.path}</span>
+                          </div>
+                        )
+                      )}
                     </div>
-                    {profile.url && (
-                      <Button
-                        variant={updatingId === profile.id ? 'tonal' : 'ghost'}
-                        size="icon"
-                        onClick={(e) => handleUpdate(e, profile.id)}
-                        disabled={updatingId !== null}
-                        title={t('profiles.update')}
-                        className="h-6 w-6"
-                      >
-                        {updatingId === profile.id ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : (
-                          <RefreshCw className="w-3 h-3" />
-                        )}
-                      </Button>
-                    )}
+
+                    {/* 分隔线 */}
+                    <div className="profile-card-divider" />
+
+                    {/* 卡片底部 */}
+                    <div className="profile-card-footer">
+                      <div className="profile-update-time">
+                        <History className="w-3 h-3" />
+                        <span>{t('profiles.lastUpdate')}: {profile.last_update ? formatRelativeTime(profile.last_update) : t('profiles.never')}</span>
+                      </div>
+                      {profile.url && (
+                        <button
+                          type="button"
+                          className="profile-update-btn"
+                          onClick={(e) => handleUpdate(e, profile.id)}
+                          disabled={updatingId !== null}
+                          title={t('profiles.update')}
+                        >
+                          {updatingId === profile.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <RefreshCw className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </Card>
-            ))}
-          </div>
+                </Card>
+                );
+              })}
+            </div>
           )}
         </div>
       </div>
@@ -747,18 +740,19 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="absolute inset-0 z-0 bg-black/40 backdrop-blur-sm"
+              className="absolute inset-0 z-0 profile-modal-backdrop"
               onClick={() => setEditingProfile(null)}
             />
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 10 }}
-              className="relative z-10 w-full max-w-md bg-[var(--app-panel)] border border-[var(--app-stroke)] rounded-[20px] shadow-[var(--shadow-elevated)] overflow-hidden"
+              className="profile-modal-shell relative z-10 w-full max-w-md rounded-[20px] overflow-hidden"
               style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
               onClick={e => e.stopPropagation()}
             >
-              <div className="flex shrink-0 items-center justify-between px-6 py-4 border-b border-[var(--app-divider)] bg-[var(--app-bg-secondary)]/50">
+              <div className="profile-modal flex flex-col overflow-hidden rounded-[20px]">
+              <div className="profile-modal-header flex shrink-0 items-center justify-between px-6 py-4">
                 <h2 className="text-[15px] font-semibold text-[var(--app-text)]">
                   {editingProfile.id === '__new_remote__' ? t('profiles.addRemote') : t('profiles.editProfile')}
                 </h2>
@@ -779,7 +773,13 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
                     value={editName}
                     onChange={e => setEditName(e.target.value)}
                     placeholder={t('profiles.profileName')}
+                    className="profile-modal-input"
                   />
+                  {editNameConflict ? (
+                    <div className="text-[11px] text-[var(--app-danger)] pl-1">{t('profiles.nameDuplicate')}</div>
+                  ) : editNameMissing ? (
+                    <div className="text-[11px] text-[var(--app-text-tertiary)] pl-1">{t('profiles.nameRequired')}</div>
+                  ) : null}
                 </div>
 
                 {editingProfile.type === 'remote' && (
@@ -790,6 +790,7 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
                         value={editUrl}
                         onChange={e => setEditUrl(e.target.value)}
                         placeholder="https://..."
+                        className="profile-modal-input"
                       />
                     </div>
                     <div className="space-y-1.5">
@@ -803,6 +804,7 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
                         onChange={e => setEditInterval(Number(e.target.value))}
                         placeholder="86400"
                         min={0}
+                        className="profile-modal-input"
                       />
                       <div className="text-[11px] text-[var(--app-text-quaternary)]">
                         {t('profiles.commonIntervals')}
@@ -812,13 +814,14 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
                 )}
               </div>
 
-              <div className="flex items-center justify-end gap-2 px-6 py-4 border-t border-[var(--app-divider)] bg-[var(--app-bg-secondary)]/30">
+              <div className="profile-modal-footer flex items-center justify-end gap-2 px-6 py-4">
                 <Button variant="ghost" onClick={() => setEditingProfile(null)}>
                   {t('common.cancel')}
                 </Button>
-                <Button variant="primary" onClick={handleSaveDetails} disabled={editingProfile.type === 'remote' && !editUrl.trim()}>
+                <Button variant="primary" onClick={handleSaveDetails} disabled={(editingProfile.type === 'remote' && !editUrl.trim()) || editNameConflict || editNameMissing}>
                   {editingProfile.id === '__new_remote__' ? t('profiles.addRemote') : t('common.save')}
                 </Button>
+              </div>
               </div>
             </motion.div>
           </div>
@@ -836,19 +839,14 @@ const [profiles, setProfiles] = useState<Profile[]>([]);
         loading={contentLoading}
       />
 
-      {/* Group Editor Modal */}
-      {editingGroupProfile && (
-        <GroupEditor
-          profileId={editingGroupProfile.id}
-          profileName={editingGroupProfile.name}
-          onClose={() => setEditingGroupProfile(null)}
-          onSave={() => {
-            // 刷新 profiles 列表
-            setRefreshSeed(prev => prev + 1);
-            loadProfiles();
-          }}
-        />
-      )}
+      {/* 订阅节点列表弹窗 */}
+      <ProfileNodesModal
+        open={!!viewingNodesProfile}
+        profileId={viewingNodesProfile?.id ?? ''}
+        profileName={viewingNodesProfile?.name ?? ''}
+        onClose={() => setViewingNodesProfile(null)}
+      />
+
 
     </div>
   );

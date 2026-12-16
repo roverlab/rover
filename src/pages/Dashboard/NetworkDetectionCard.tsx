@@ -3,7 +3,13 @@ import { useTranslation } from 'react-i18next';
 import { Globe } from 'lucide-react';
 import { Card } from '../../components/ui/Surface';
 import WorldMap from '../../components/WorldMap';
-import * as FlagIcons from 'country-flag-icons/react/3x2';
+
+/** 把 ISO 3166-1 两位国家码转成国旗 emoji（区域指示符），非法码返回空串 */
+function countryCodeToFlagEmoji(code?: string): string {
+    const normalized = (code || '').trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(normalized)) return '';
+    return Array.from(normalized, ch => String.fromCodePoint(0x1F1E6 + ch.charCodeAt(0) - 65)).join('');
+}
 
 export interface NetworkInfo {
     ip: string;
@@ -43,13 +49,17 @@ export function NetworkDetectionCard({ networkInfo, onShowNetworkTip }: NetworkD
             {/* IP + 国家信息 */}
             {networkInfo && (
                 <div className="flex items-center gap-3 mb-3">
-                    <div className="w-9 h-6 rounded overflow-hidden shadow-sm flex-shrink-0" title={networkInfo.country}>
-                        {(() => {
-                            const code = networkInfo.countryCode;
-                            const FlagComponent = (FlagIcons as Record<string, React.ComponentType<{ className?: string }>>)[code];
-                            return FlagComponent ? <FlagComponent className="w-full h-full object-cover" /> : <div className="w-full h-full bg-[var(--app-accent)] text-white flex items-center justify-center text-[10px] font-bold">{code}</div>;
-                        })()}
-                    </div>
+                    <span
+                        className="w-9 h-6 flex items-center justify-center text-[22px] leading-none shrink-0 select-none"
+                        title={networkInfo.country}
+                        aria-label={networkInfo.country}
+                    >
+                        {countryCodeToFlagEmoji(networkInfo.countryCode) || (
+                            <span className="w-full h-full bg-[var(--app-accent)] text-white flex items-center justify-center text-[10px] font-bold rounded">
+                                {networkInfo.countryCode}
+                            </span>
+                        )}
+                    </span>
                     <div className="flex flex-col">
                         <span className="text-[14px] text-[var(--app-text-secondary)] font-mono">{networkInfo.ip}</span>
                         <span className="text-[11px] text-[var(--app-text-quaternary)]">{networkInfo.country}</span>

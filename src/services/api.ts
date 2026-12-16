@@ -1,6 +1,7 @@
 export async function fetchProxies(apiUrl: string, secret: string) {
   try {
     const res = await fetch(`${apiUrl}/proxies`, {
+      signal: AbortSignal.timeout(5000),
       headers: secret ? { Authorization: `Bearer ${secret}` } : {}
     });
     if (!res.ok) {
@@ -20,6 +21,7 @@ export async function fetchProxies(apiUrl: string, secret: string) {
 
 export async function selectProxy(apiUrl: string, secret: string, group: string, proxy: string) {
   const res = await fetch(`${apiUrl}/proxies/${encodeURIComponent(group)}`, {
+    signal: AbortSignal.timeout(5000),
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',

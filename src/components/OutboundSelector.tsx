@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { ChevronDown, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { OutboundSelectorModal } from './OutboundSelectorModal';
-import { POLICY_FINAL_OPTION_DEFS } from '../types/policy';
+import { getOutboundSources, OUTBOUND_SOURCE_LABEL_KEYS } from '../services/outbound-sources';
 
 export type OutboundItem = { tag: string; type: string; all?: string[]; delay?: number };
 
@@ -18,42 +18,37 @@ type OutboundSelectorPropsBase = {
     label?: string;
     /** 提示文本 */
     hint?: string;
-    /** 是否过滤掉 direct 和 block 类型的出站 */
+    /** @deprecated 新版数据结构下可选来源固定为 代理/直连/拒绝+区域节点组,该参数已无作用 */
     filterDirectBlock?: boolean;
     /** 是否禁用 */
     disabled?: boolean;
     /** 额外的容器 className */
     className?: string;
-    /** 弹窗标题（默认「选择订阅出站节点」） */
+    /** 弹窗标题（默认「选择出站来源」） */
     modalTitle?: string;
-    /**
-          * 若提供则使用该列表作为可选节点，不从当前选中订阅配置加载
-     * 用于分组编辑等需与指定 profile 节点列表一致的场景
-     */
+    /** 若提供则使用该列表作为可选来源,不从全局分组规则加载 */
     availableOutboundsOverride?: OutboundItem[];
 };
 
 export type OutboundSelectorProps =
     | (OutboundSelectorPropsBase & {
           multiple?: false;
-          /** 当前选中的出站节点 tag，null 或空字符串表示未选择 */
+          /** 当前选中的出站来源 tag，null 或空字符串表示未选择 */
           value: string | null;
           /** 选择变化时的回调 */
           onChange: (tag: string | null) => void;
       })
     | (OutboundSelectorPropsBase & {
           multiple: true;
-          /** 当前选中的节点 tag 列表 */
+          /** 当前选中的来源 tag 列表 */
           value: string[];
           /** 选择变化时的回调 */
           onChange: (tags: string[]) => void;
       });
 
-// 静态定义内置标签，避免每次渲染创建新数组
-const BUILTIN_TAGS = POLICY_FINAL_OPTION_DEFS.map(o => o.value);
-
 /**
- * 出站节点选择器（单选或多选）
+ * 出站来源选择器（单选或多选）
+ * 可选来源固定为:代理/直连/拒绝 + 区域节点组(全局分组规则解析)
  */
 export function OutboundSelector(props: OutboundSelectorProps) {
     const { t } = useTranslation();
@@ -71,11 +66,16 @@ export function OutboundSelector(props: OutboundSelectorProps) {
     const modalTitle = modalTitleProp ?? t('outboundSelector.modalTitle');
     const multiple = props.multiple === true;
 
+    /** 显示名称:内置来源(代理/直连/拒绝)用本地化名称,区域节点组用分组名本身 */
+    const displayTag = (tag: string | null): string => {
+        if (!tag) return '';
+        const key = OUTBOUND_SOURCE_LABEL_KEYS[tag];
+        return key ? t(key) : tag;
+    };
+
     const [showModal, setShowModal] = useState(false);
     const [outbounds, setOutbounds] = useState<OutboundItem[]>([]);
     const [loading, setLoading] = useState(false);
-
-    const loadedRef = useRef(false);
     const overrideRef = useRef(availableOutboundsOverride);
     overrideRef.current = availableOutboundsOverride;
 
@@ -87,43 +87,21 @@ export function OutboundSelector(props: OutboundSelectorProps) {
         }
         setLoading(true);
         try {
-            const result = await window.ipcRenderer.core.getSelectedProfile();
-            if (!result?.config) {
-                setOutbounds([]);
-                return;
-            }
-
-            const { config } = result;
-            const configOutbounds = config.outbounds || [];
-            const list: OutboundItem[] = [];
-
-            for (const outbound of configOutbounds) {
-                if (BUILTIN_TAGS.includes(outbound.tag)) continue;
-                if (filterDirectBlock && ['direct', 'block'].includes(outbound.type?.toLowerCase())) continue;
-                list.push({
-                    tag: outbound.tag,
-                    type: outbound.type,
-                });
-            }
-
-            setOutbounds(list);
+            // 新版数据结构:可选来源固定为 代理/直连/拒绝 + 区域节点组,不再提供订阅出站节点
+            const sources = await getOutboundSources();
+            setOutbounds(sources.map(s => ({ tag: s.tag, type: s.type })));
         } catch {
             setOutbounds([]);
         } finally {
             setLoading(false);
         }
-    }, [filterDirectBlock]);
+    }, []);
 
     useEffect(() => {
         if (availableOutboundsOverride !== undefined) {
             setOutbounds(availableOutboundsOverride);
-            return;
         }
-        if (!loadedRef.current) {
-            loadedRef.current = true;
-            loadOutbounds();
-        }
-    }, [availableOutboundsOverride, loadOutbounds]);
+    }, [availableOutboundsOverride]);
 
     const handleOpenModal = () => {
         if (!disabled) {
@@ -191,7 +169,7 @@ export function OutboundSelector(props: OutboundSelectorProps) {
                                     key={tag}
                                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] text-[11px] bg-[var(--app-accent-soft)] text-[var(--app-text)] border border-[var(--app-accent-border)]"
                                 >
-                                    <span className="truncate max-w-[140px]">{tag}</span>
+                                    <span className="truncate max-w-[140px]">{displayTag(tag)}</span>
                                     {!disabled && (
                                         <button
                                             type="button"
@@ -214,7 +192,7 @@ export function OutboundSelector(props: OutboundSelectorProps) {
                     <span className="text-[13px] text-[var(--app-text-quaternary)]">{placeholder}</span>
                 ) : (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] text-[11px] bg-[var(--app-accent-soft)] text-[var(--app-text)] border border-[var(--app-accent-border)]">
-                        <span className="truncate max-w-[200px]">{valueSingle}</span>
+                        <span className="truncate max-w-[200px]">{displayTag(valueSingle)}</span>
                     </span>
                 )}
                 <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--app-text-quaternary)] pointer-events-none" />

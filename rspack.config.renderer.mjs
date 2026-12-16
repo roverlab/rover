@@ -10,8 +10,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /** @type {import('@rspack/core').Configuration} */
 export default {
-   cache: false,
+  cache: false,
   target: 'web',
+  // Tauri 切换 TUN 时需要立即加载配置生成模块，不能等待懒编译的热更新回调。
+  lazyCompilation: false,
   experiments: { css: true ,cache: {type: 'memory'}},
   entry: './src/main.tsx',
   output: {

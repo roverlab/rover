@@ -12,6 +12,7 @@ import { JsonEditor } from '../../components/JsonEditor';
 import { RuleEditorField } from '../../components/AdvancedRuleEditor';
 import type { RuleFieldConfig } from '../../components/AdvancedRuleEditor';
 import type { RouteLogicRule } from '../../types/singbox';
+import { OutboundSelector } from '../../components/OutboundSelector';
 
 export type PolicyType = 'default' | 'raw';
 
@@ -38,6 +39,8 @@ export interface PolicyFieldConfig<T extends PolicyEditFormStateBase> {
     fieldLabel: string;
     /** 选项列表 */
     options: FieldOption[];
+    /** 出站来源选择器模式:渲染 OutboundSelector(代理/直连/拒绝+区域节点组),忽略 options */
+    outboundSelector?: boolean;
 }
 
 export interface PolicyEditModalBaseProps<T extends PolicyEditFormStateBase> {
@@ -216,14 +219,21 @@ export function PolicyEditModalBase<T extends PolicyEditFormStateBase>({
                                 {form.policyType === 'default' && (
                                     <div className="space-y-1.5">
                                         <label className="text-[12px] font-medium text-[var(--app-text-secondary)] pl-1">{fieldConfig.fieldLabel}</label>
-                                        <Select 
-                                            value={fieldValue} 
-                                            onChange={e => onFormChange({ [fieldConfig.fieldName]: e.target.value } as Partial<T>)}
-                                        >
-                                            {fieldConfig.options.map(opt => (
-                                                <option key={opt.value} value={opt.value}>{opt.label}</option>
-                                            ))}
-                                        </Select>
+                                        {fieldConfig.outboundSelector ? (
+                                            <OutboundSelector
+                                                value={(form[fieldConfig.fieldName] as unknown as string) || null}
+                                                onChange={(tag) => onFormChange({ [fieldConfig.fieldName]: tag ?? '' } as Partial<T>)}
+                                            />
+                                        ) : (
+                                            <Select
+                                                value={fieldValue}
+                                                onChange={e => onFormChange({ [fieldConfig.fieldName]: e.target.value } as Partial<T>)}
+                                            >
+                                                {fieldConfig.options.map(opt => (
+                                                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                                ))}
+                                            </Select>
+                                        )}
                                     </div>
                                 )}
 

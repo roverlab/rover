@@ -2,8 +2,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
-const targets = ["dist", "dist-electron"];
-const processNames = ["Rover.exe", "Sing-box Modern.exe", "electron.exe", "app-builder.exe", "7za.exe"];
+const targets = ["dist"];
+const processNames = ["Rover.exe", "Sing-box Modern.exe", "7za.exe"];
 
 function sleep(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);

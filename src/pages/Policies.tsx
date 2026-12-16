@@ -36,7 +36,6 @@ const [loading, setLoading] = useState(true);
     const [batchDeleteIds, setBatchDeleteIds] = useState<Set<string>>(new Set());
     const [ruleProviders, setRuleProviders] = useState<RuleProvider[]>([]);
     const [showSettingsModal, setShowSettingsModal] = useState(false);
-    const [refreshKey, setRefreshKey] = useState(0);
 
     const { notifications, addNotification, removeNotification } = useNotificationState();
     const policyFinalOutbound = usePolicyFinalOutbound();
@@ -220,10 +219,9 @@ const [loading, setLoading] = useState(true);
 
     const handleEditSaved = useCallback(() => {
         loadPolicies();
-        setRefreshKey(prev => prev + 1);
     }, [loadPolicies]);
 
-    const handlePolicyFinalOutboundChange = async (value: 'direct_out' | 'block_out' | 'selector_out') => {
+    const handlePolicyFinalOutboundChange = async (value: string) => {
         try {
             await policyFinalOutbound.onChange(value);
             const opt = POLICY_FINAL_OPTION_DEFS.find((item) => item.value === value);
@@ -275,7 +273,6 @@ const [loading, setLoading] = useState(true);
                         onDelete={openDeleteConfirm}
                         onToggleEnabled={handleToggleEnabled}
                         onReorder={handleReorder}
-                        refreshKey={refreshKey}
                         policyFinalOutbound={policyFinalOutbound.value}
                         onFinalOutboundClick={() => setShowSettingsModal(true)}
                     />

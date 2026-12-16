@@ -313,8 +313,9 @@ export function Dashboard({ isActive }: DashboardProps) {
         setCoreAction('start');
         setCoreLoading(true);
         try {
-            const config = await window.ipcRenderer.core.getActiveConfig();
-            if (config) {
+            const profiles = await window.ipcRenderer.db.getProfiles();
+            if (profiles.length) {
+                await window.ipcRenderer.core.generateConfig();
                 await window.ipcRenderer.core.start();
                 // 乐观更新：后台已启动，立即更新 UI，不阻塞在 API 轮询
                 const coreStartTime = await window.ipcRenderer.core.getStartTime();

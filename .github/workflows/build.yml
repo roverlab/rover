@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.os }})
+    name: Build (${{ matrix.platform }}-${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
 
     strategy:
@@ -24,12 +24,6 @@ jobs:
           - os: macos-latest
             platform: macos
             arch: arm64
-          - os: macos-latest
-            platform: macos
-            arch: x64
-          - os: ubuntu-latest
-            platform: linux
-            arch: x64
 
     env:
       SINGBOX_VERSION: 1.13.13
@@ -44,6 +38,14 @@ jobs:
         with:
           node-version: 20
           cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
 
       - name: Install dependencies
         run: npm ci
@@ -65,10 +67,8 @@ jobs:
 
           if [ "${{ matrix.platform }}" == "windows" ]; then
             node scripts/download-singbox.cjs ${{ env.SINGBOX_VERSION }} win32 $SB_ARCH
-          elif [ "${{ matrix.platform }}" == "macos" ]; then
-            node scripts/download-singbox.cjs ${{ env.SINGBOX_VERSION }} darwin $SB_ARCH
           else
-            node scripts/download-singbox.cjs ${{ env.SINGBOX_VERSION }} linux $SB_ARCH
+            node scripts/download-singbox.cjs ${{ env.SINGBOX_VERSION }} darwin $SB_ARCH
           fi
         shell: bash
 
@@ -88,84 +88,44 @@ jobs:
             GO_ARCH="${{ matrix.arch }}"
           fi
           if [ "${{ matrix.platform }}" == "windows" ]; then
-            # Build for Windows amd64
             GOOS=windows GOARCH=$GO_ARCH CGO_ENABLED=0 go build -ldflags="-s -w" -o ../resources/roverservice.exe .
-          elif [ "${{ matrix.platform }}" == "macos" ]; then
-            # Build for macOS (both arm64 and amd64)
-            GOOS=darwin GOARCH=$GO_ARCH CGO_ENABLED=0 go build -ldflags="-s -w" -o ../resources/roverservice .
           else
-            # Build for Linux
-            GOOS=linux GOARCH=$GO_ARCH CGO_ENABLED=0 go build -ldflags="-s -w" -o ../resources/roverservice .
+            GOOS=darwin GOARCH=$GO_ARCH CGO_ENABLED=0 go build -ldflags="-s -w" -o ../resources/roverservice .
           fi
         shell: bash
 
       - name: Download rulesets
         run: npx tsx scripts/download-rulesets.js
 
-      - name: Build Frontend
+      - name: Build Tauri
+        shell: bash
         run: |
-          npm run clean
-          npm run gen:icon
-          npm run build
-
-      - name: Build Electron
-        shell: pwsh
-        run: |
-          if ("${{ github.ref_type }}" -eq "tag") {
-              $VERSION="${{ github.ref_name }}".TrimStart("v")
-          } else {
-              $VERSION="latest"
-          }
-
-          if ("${{ matrix.platform }}" -eq "windows") {
-              $EXE_ARTIFACT="Rover-$VERSION-windows-${{ matrix.arch }}.exe"
-              $ZIP_ARTIFACT="Rover-$VERSION-windows-${{ matrix.arch }}.zip"
-              # 关键：这里强制指定 --win nsis zip，覆盖 package.json 里的 "dir"
-              npx electron-builder `
-                --win nsis zip `
-                --${{ matrix.arch }} `
-                --publish never `
-                --config.nsis.artifactName=$EXE_ARTIFACT `
-                --config.win.artifactName=$ZIP_ARTIFACT
-          } elseif ("${{ matrix.platform }}" -eq "macos") {
-              $ARTIFACT="Rover-$VERSION-macos-${{ matrix.arch }}.dmg"
-              npx electron-builder `
-                --mac dmg `
-                --${{ matrix.arch }} `
-                --publish never `
-                --config.dmg.artifactName=$ARTIFACT
-          } else {
-              $ARTIFACT="Rover-$VERSION-linux-${{ matrix.arch }}.AppImage"
-              npx electron-builder `
-                --linux appimage `
-                --${{ matrix.arch }} `
-                --publish never `
-                --config.linux.artifactName=$ARTIFACT
-          }
+          if [ "${{ matrix.platform }}" == "windows" ]; then
+            npx tauri build --bundles nsis
+          else
+            npx tauri build --bundles dmg
+          fi
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
-      # 调试输出：确认 release 文件夹内容（因为 package.json 里的 output 是 release）
-      - name: Show build files
+      # 调试输出：确认 bundle 目录内容
+      - name: Show bundle files
         shell: bash
-        run: ls -R release
+        run: ls -R src-tauri/target/release/bundle
 
       # Show resources directory to verify build.json was included
       - name: Show resources files
         shell: bash
         run: ls -la resources/
 
-      # 上传 Artifacts：上传 exe、dmg 和 AppImage 文件
+      # 上传 Artifacts：Windows NSIS 安装包与 macOS dmg
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: build-${{ matrix.platform }}-${{ matrix.arch }}
           path: |
-            release/Rover-*.exe
-            release/Rover-*.zip
-            release/Rover-*.dmg
-            release/Rover-*.AppImage
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/dmg/*.dmg
           retention-days: 1
 
   publish-release:
@@ -190,9 +150,7 @@ jobs:
           # 使用通配符匹配 release-assets 目录及其子目录下所有相关文件
           files: |
             release-assets/**/*.exe
-            release-assets/**/*.zip
             release-assets/**/*.dmg
-            release-assets/**/*.AppImage
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,7 +1,6 @@
 import React, { useMemo } from 'react';
 import type { Policy } from '../../types/policy';
 import { getPolicyRuleSet } from '../../services/policy';
-import { OUTBOUND_OPTION_DEFS } from '../../types/policy';
 import { useTranslation } from 'react-i18next';
 import {
     PolicyEditModalBase,
@@ -15,11 +14,11 @@ import {
     type BasePolicy,
     type PolicyFieldDataConfig,
 } from './PolicyEditModalBaseContainer';
-import { OutboundSelector } from '../../components/OutboundSelector';
 
+// 新版数据结构:策略只有 outbound 一个出站字段(代理/直连/拒绝+区域节点组),
+// per-profile 的 preferred_outbound 概念已移除
 export interface PolicyEditFormState extends PolicyEditFormStateBase {
     outbound: string;
-    preferredOutbound: string | null;
 }
 
 export interface PolicyEditModalContainerProps {
@@ -31,24 +30,16 @@ export interface PolicyEditModalContainerProps {
     addNotification: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-// Policy字段数据配置（用于工厂函数）
+// Policy字段数据配置（用于工厂函数）- 出站来源为动态列表(区域节点组),不校验固定值
 const POLICY_FIELD_DATA_CONFIG: PolicyFieldDataConfig<PolicyEditFormState> = {
     fieldName: 'outbound',
-    defaultValue: 'direct_out',
-    validValues: ['direct_out', 'block_out', 'selector_out'],
+    defaultValue: 'selector_out',
+    validValues: [],
 };
 
-// 使用工厂函数创建 getInitialFormState，额外字段为 preferredOutbound
-const getInitialFormState = createGetInitialFormState(
-    POLICY_FIELD_DATA_CONFIG,
-    () => ({ preferredOutbound: null }) as Partial<PolicyEditFormState>
-);
+const getInitialFormState = createGetInitialFormState(POLICY_FIELD_DATA_CONFIG);
 
-// 使用工厂函数创建 buildPolicyData，添加 preferredOutbound 字段
-const buildPolicyData = createBuildPolicyData(
-    POLICY_FIELD_DATA_CONFIG,
-    (form) => ({ preferredOutbound: form.preferredOutbound })
-);
+const buildPolicyData = createBuildPolicyData(POLICY_FIELD_DATA_CONFIG);
 
 export function PolicyEditModalContainer({
     open,
@@ -64,7 +55,8 @@ export function PolicyEditModalContainer({
         () => ({
             fieldName: 'outbound',
             fieldLabel: t('policies.fieldOutbound'),
-            options: OUTBOUND_OPTION_DEFS.map((o) => ({ value: o.value, label: t(o.labelKey) })),
+            options: [],
+            outboundSelector: true,
         }),
         [t]
     );
@@ -80,25 +72,12 @@ export function PolicyEditModalContainer({
             getPolicyRuleSet={(policy) => getPolicyRuleSet(policy as unknown as Policy)}
             getInitialFormState={getInitialFormState}
             buildPolicyData={(params) => buildPolicyData({ ...params, addNotification, t })}
-            savePolicy={async ({ editingPolicy, policyData, form }) => {
+            savePolicy={async ({ editingPolicy, policyData }) => {
                 const policy = editingPolicy as unknown as Policy | null;
-                let policyId: string;
                 if (policy) {
                     await window.ipcRenderer.db.updatePolicy(policy.id, policyData);
-                    policyId = policy.id;
                 } else {
-                    policyId = await window.ipcRenderer.db.addPolicy(policyData);
-                }
-
-                // 保存preferredOutbound到profile_policy
-                try {
-                    const selectedProfileResult = await window.ipcRenderer.core.getSelectedProfile();
-                    const currentProfileId = selectedProfileResult?.profile?.id;
-                    if (currentProfileId) {
-                        await window.ipcRenderer.db.setProfilePolicy(currentProfileId, policyId, form.preferredOutbound);
-                    }
-                } catch (profileErr) {
-                    console.error('Failed to save profile policy:', profileErr);
+                    await window.ipcRenderer.db.addPolicy(policyData);
                 }
 
                 // 异步生成配置，不阻塞UI
@@ -120,33 +99,6 @@ export function PolicyEditModalContainer({
             }) => {
                 const policy = editingPolicy as unknown as Policy | null;
 
-                React.useEffect(() => {
-                    if (open) {
-                        // 加载 preferredOutbound
-                        if (policy) {
-                            window.ipcRenderer.core.getSelectedProfile().then((selectedProfileResult: any) => {
-                                const currentProfileId = selectedProfileResult?.profile?.id;
-                                if (currentProfileId) {
-                                    window.ipcRenderer.db.getProfilePolicyByPolicyId(currentProfileId, policy.id).then((profilePolicy: any) => {
-                                        onFormChange({ preferredOutbound: profilePolicy?.preferred_outbound || null });
-                                    });
-                                }
-                            });
-                        }
-                    }
-                }, [open, policy?.id]);
-
-                const extraFields = (
-                    <OutboundSelector
-                        value={form.preferredOutbound}
-                        onChange={(tag) => onFormChange({ preferredOutbound: tag })}
-                        label={t('policies.tableColPreferredOutbound')}
-                        placeholder={t('outboundSelector.placeholder')}
-                        hint={t('outboundSelector.hint')}
-                        filterDirectBlock={false}
-                    />
-                );
-
                 return (
                     <PolicyEditModalBase
                         open={open}
@@ -161,7 +113,6 @@ export function PolicyEditModalContainer({
                         onSave={onSave}
                         addNotification={addNotification}
                         fieldConfig={outboundFieldConfig}
-                        extraFields={extraFields}
                     />
                 );
             }}

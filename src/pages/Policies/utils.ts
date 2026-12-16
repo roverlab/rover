@@ -26,14 +26,11 @@ export function getRuleSetBadgeClass(value: string): string {
     return 'bg-purple-50 text-purple-600 border-purple-100';
 }
 
-const DISPLAYABLE_OUTBOUNDS = new Set(['direct_out', 'block_out', 'selector_out']);
-
-/** 出站为空或不能识别时返回 false，用于策略列表不显示 */
+/** 出站为空时返回 false,用于策略列表不显示
+ *  新版数据结构:出站必为 代理/直连/拒绝/区域节点组 之一,非空即显示(区域组名直接展示) */
 export function isOutboundDisplayable(outboundValue: string | undefined | null): boolean {
     if (outboundValue == null || typeof outboundValue !== 'string') return false;
-    const trimmed = outboundValue.trim();
-    if (trimmed === '') return false;
-    return DISPLAYABLE_OUTBOUNDS.has(trimmed) || DISPLAYABLE_OUTBOUNDS.has(trimmed.toLowerCase());
+    return outboundValue.trim() !== '';
 }
 
 const OUTBOUND_KEY_BY_VALUE: Record<string, string> = {

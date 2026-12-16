@@ -14,6 +14,7 @@ import { Select } from '../../components/ui/Field';
 import { Plus, Check, AlertCircle, Server, MoreVertical, Settings, X, Pencil, Trash2 } from 'lucide-react';
 import { Switch } from '../../components/ui/Switch';
 import { OutboundSelector } from '../../components/OutboundSelector';
+import { getGroupNamesFromSettings, normalizeOutboundSource } from '../../services/outbound-sources';
 import { JsonEditor } from '../../components/JsonEditor';
 import { MultiLineServerList } from '../../components/MultiLineServerList';
 import { cn } from '../../lib/utils';
@@ -193,13 +194,12 @@ export function DnsServersModal({ open, onClose, onRegenerateConfig, onServersCh
     [t]
   );
   const [dnsServers, setDnsServers] = useState<any[]>([]);
-  const [profileId, setProfileId] = useState<string>('');
   const [saved, setSaved] = useState(false);
   const [errorModalOpen, setErrorModalOpen] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [form, setForm] = useState<Partial<DnsServerConfig> & { preferred_detour: string }>({
+  const [form, setForm] = useState<Partial<DnsServerConfig>>({
     type: 'udp',
     id: '',
     name: '',
@@ -207,7 +207,6 @@ export function DnsServersModal({ open, onClose, onRegenerateConfig, onServersCh
     server_port: 53,
     path: '',
     detour: '',
-    preferred_detour: '',
     domain_resolver: '',
     enabled: true,
     upstreams: '',
@@ -218,14 +217,11 @@ export function DnsServersModal({ open, onClose, onRegenerateConfig, onServersCh
 
   const loadDnsServers = async () => {
     try {
-      const [servers, selected, allSettings] = await Promise.all([
+      const [servers, allSettings] = await Promise.all([
         window.ipcRenderer.db.getDnsServers(),
-        window.ipcRenderer.core.getSelectedProfile(),
         window.ipcRenderer.db.getAllSettings(),
       ]);
-      const currentProfileId = (selected as any)?.profile?.id || '';
       setDnsServers(servers || []);
-      setProfileId(currentProfileId);
       // 加载 DNS 服务设置
       const enabledVal = allSettings['dns-server-enabled'] ?? 'true';
       const portVal = allSettings['dns-server-port'] || '5353';
@@ -235,18 +231,6 @@ export function DnsServersModal({ open, onClose, onRegenerateConfig, onServersCh
       setDnsProxyPort(parseInt(proxyPortVal, 10) || 17890);
     } catch (e) {
       console.error(e);
-    }
-  };
-
-  /** 获取 DNS 服务器的 detour（从 profile 关联） */
-  const getDnsServerDetour = async (serverId: string): Promise<string> => {
-    if (!profileId) return '';
-    try {
-      const detour = await window.ipcRenderer.db.getProfileDnsServerDetour(profileId, serverId);
-      return detour || '';
-    } catch (e) {
-      console.error('Failed to get DNS server detour:', e);
-      return '';
     }
   };
 
@@ -358,7 +342,7 @@ export function DnsServersModal({ open, onClose, onRegenerateConfig, onServersCh
     return '';
   };
 
-  const buildServerFromForm = () => {
+  const buildServerFromForm = async () => {
     const type = (form.type || 'udp') as DnsServerType;
     const server: Record<string, unknown> = {
       type,
@@ -386,7 +370,9 @@ export function DnsServersModal({ open, onClose, onRegenerateConfig, onServersCh
       server.domain_resolver = form.domain_resolver.trim();
     }
     if (form.detour?.trim()) {
-      server.detour = form.detour.trim();
+      // 新版数据结构:出站来源为 代理/直连/拒绝+区域节点组,非法旧值重置为代理
+      const settings = await window.ipcRenderer.db.getAllSettings();
+      server.detour = normalizeOutboundSource(form.detour.trim(), getGroupNamesFromSettings(settings)) || 'selector_out';
     }
     if (type === 'local' && form.prefer_go !== undefined) server.prefer_go = form.prefer_go;
     // rover type fields
@@ -409,7 +395,6 @@ export function DnsServersModal({ open, onClose, onRegenerateConfig, onServersCh
       server_port: 53,
       path: getDefaultPath('https'),
       detour: '',
-      preferred_detour: '',
       domain_resolver: '',
       enabled: true,
       upstreams: '',
@@ -424,8 +409,13 @@ export function DnsServersModal({ open, onClose, onRegenerateConfig, onServersCh
   const openEditModal = async (s: any) => {
     setEditingId(s.id);
     const id = s.id || '';
-    const preferredDetourVal = await getDnsServerDetour(s.id);
     const isRaw = !!s.raw_data;
+    // 新版数据结构:单 detour 字段,旧的订阅节点值自动重置为代理
+    let detourVal = s.detour || '';
+    if (detourVal) {
+      const settings = await window.ipcRenderer.db.getAllSettings();
+      detourVal = normalizeOutboundSource(detourVal, getGroupNamesFromSettings(settings)) || '';
+    }
     setForm({
       type: isRaw ? 'raw' : ((s.type || 'udp') as DnsServerType),
       id,
@@ -433,8 +423,7 @@ export function DnsServersModal({ open, onClose, onRegenerateConfig, onServersCh
       server: s.server || '',
       server_port: s.server_port ?? DEFAULT_PORTS[(s.type || 'udp') as DnsServerType],
       path: s.path ?? getDefaultPath((s.type || 'https') as DnsServerType),
-      detour: s.detour || '',
-      preferred_detour: preferredDetourVal,
+      detour: detourVal,
       prefer_go: s.prefer_go,
       domain_resolver: s.domain_resolver || '',
       raw_data: s.raw_data,
@@ -454,23 +443,12 @@ export function DnsServersModal({ open, onClose, onRegenerateConfig, onServersCh
       setErrorModalOpen(true);
       return;
     }
-    const serverData = buildServerFromForm();
-    const preferredDetourVal = form.preferred_detour?.trim() || null;
+    const serverData = await buildServerFromForm();
 
-    let serverId: string;
     if (editingId) {
       await window.ipcRenderer.db.updateDnsServer(editingId, serverData);
-      serverId = editingId;
     } else {
-      serverId = await window.ipcRenderer.db.addDnsServer(serverData);
-    }
-
-    if (profileId) {
-      try {
-        await window.ipcRenderer.db.setProfileDnsServerDetour(profileId, serverId, preferredDetourVal);
-      } catch (e) {
-        console.error('Failed to save DNS server detour to profile:', e);
-      }
+      await window.ipcRenderer.db.addDnsServer(serverData);
     }
 
     setSaved(true);
@@ -643,12 +621,22 @@ return (
       case 'detour':
         return (
           <div className="flex items-center justify-center">
-            <span
-              className="inline-flex items-center rounded-full border border-[var(--app-accent-border)]/60 bg-gradient-to-b from-[var(--app-accent-soft)]/50 to-[var(--app-accent-soft)]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--app-accent-strong)] shadow-sm"
-              title={s.detour ? t('dnsServersTab.detourProxy') : t('dnsServersTab.detourDirect')}
-            >
-              {s.detour ? t('dnsServersTab.detourProxy') : t('dnsServersTab.detourDirect')}
-            </span>
+            {s.detour ? (
+              <span
+                className="inline-flex items-center rounded-full border border-[var(--app-accent-border)]/60 bg-gradient-to-b from-[var(--app-accent-soft)]/50 to-[var(--app-accent-soft)]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--app-accent-strong)] shadow-sm"
+                title={s.detour}
+              >
+                {s.detour === 'selector_out'
+                  ? t('dnsServersTab.detourProxy')
+                  : s.detour === 'direct_out'
+                    ? t('outbound.directOut')
+                    : s.detour}
+              </span>
+            ) : (
+              <span className="text-[11px] text-[var(--app-text-quaternary)]">
+                {t('dnsServersTab.detourDirect')}
+              </span>
+            )}
           </div>
         );
       default:
@@ -846,7 +834,6 @@ return (
                       server_port: DEFAULT_PORTS[nextType] ?? 53,
                       path: getDefaultPath(nextType),
                       detour: '',
-                      preferred_detour: '',
                       domain_resolver: '',
                       enabled: true,
                     });
@@ -971,29 +958,12 @@ return (
 
               {needsServerField && (
                 <>
-                  {/* 出站字段：只有 selector_out 或不选 */}
-                  <div>
-                    <label className="block text-[12px] font-medium text-[var(--app-text-secondary)] mb-1.5">{t('dnsServersTab.detourLabel')}</label>
-                    <Select
-                      value={form.detour || ''}
-                      onChange={(e) => setForm((f) => ({ ...f, detour: e.target.value }))}
-                      className="w-full"
-                    >
-                      <option value="">{t('dnsServersTab.detourDirect')}</option>
-                      <option value="selector_out">{t('dnsServersTab.detourProxy')}</option>
-                    </Select>
-                    <p className="text-[11px] text-[var(--app-text-quaternary)] mt-1">
-                      {t('dnsServersTab.detourOptionalHint')}
-                    </p>
-                  </div>
-                  {/* 订阅出站节点 */}
+                  {/* 出站来源(新版数据结构:代理/直连/拒绝+区域节点组,单字段) */}
                   <OutboundSelector
-                    value={form.preferred_detour || null}
-                    onChange={(tag) => setForm((f) => ({ ...f, preferred_detour: tag || '' }))}
-                    label={t('dnsServersTab.preferredOutbound')}
-                    placeholder={t('dnsServersTab.preferredOutboundPlaceholder')}
-                    hint={t('dnsServersTab.preferredOutboundHint')}
-                    filterDirectBlock={true}
+                    value={form.detour || null}
+                    onChange={(tag) => setForm((f) => ({ ...f, detour: tag || '' }))}
+                    label={t('dnsServersTab.detourLabel')}
+                    hint={t('dnsServersTab.detourOptionalHint')}
                   />
                 </>
               )}

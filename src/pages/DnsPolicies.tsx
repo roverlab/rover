@@ -21,8 +21,6 @@ export function DnsPolicies({ isActive = true }: DnsPoliciesProps) {
 const { t } = useTranslation();
 const [policies, setPolicies] = useState<DnsPolicy[]>([]);
     const [dnsServers, setDnsServers] = useState<Array<{ id: string; name?: string }>>([]);
-    const [availableOutbounds, setAvailableOutbounds] = useState<Array<{ tag: string; type: string }>>([]);
-    const [profileDnsPolicies, setProfileDnsPolicies] = useState<Record<string, string>>({});
     const [loading, setLoading] = useState(true);
     const [showEditModal, setShowEditModal] = useState(false);
     const [editingPolicy, setEditingPolicy] = useState<DnsPolicy | null>(null);
@@ -43,27 +41,16 @@ const [policies, setPolicies] = useState<DnsPolicy[]>([]);
     const loadPolicies = useCallback(async () => {
         try {
             setLoading(true);
-            const [data, servers, outbounds, selectedProfile] = await Promise.all([
+            const [data, servers] = await Promise.all([
                 window.ipcRenderer.db.getDnsPolicies(),
                 window.ipcRenderer.db.getDnsServers(),
-                window.ipcRenderer.core.getAvailableOutbounds(),
-                window.ipcRenderer.core.getSelectedProfile(),
             ]);
             setPolicies(data || []);
             setDnsServers((servers || []).filter((s: any) => s.enabled !== false).map((s: any) => ({ id: s.id, name: s.name })));
-            setAvailableOutbounds((outbounds as Array<{ tag: string; type: string }>) || []);
-            
+
             // 加载未匹配DNS服务器设置
             const allSettings = await window.ipcRenderer.db.getAllSettings();
             setUnmatchedServer(allSettings['dns-unmatched-server'] || '');
-            
-            // 从 profile.dnsPolicies 加载（已嵌入 profile）
-            const dnsPolicies = selectedProfile?.profile?.dnsPolicies ?? [];
-            const profileDnsMap: Record<string, string> = {};
-            dnsPolicies.forEach((p: { dns_policy_id: string; preferred_server: string | null }) => {
-                if (p.preferred_server) profileDnsMap[p.dns_policy_id] = p.preferred_server;
-            });
-            setProfileDnsPolicies(profileDnsMap);
         } catch (err: unknown) {
             console.error('Failed to load DNS policies:', err);
         } finally {
@@ -234,8 +221,6 @@ const [policies, setPolicies] = useState<DnsPolicy[]>([]);
                 <DnsPolicyListCard
                     policies={policies}
                     dnsServers={dnsServers}
-                    availableOutbounds={availableOutbounds}
-                    profileDnsPolicies={profileDnsPolicies}
                     onAdd={handleAdd}
                     onEdit={handleEdit}
                     onViewDetail={handleViewDetail}

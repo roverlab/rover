@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X, Search, Activity, Plus, Check, ArrowDown, ArrowUp, Link2, Zap } from 'lucide-react';
 import { createPortal } from 'react-dom';
@@ -12,7 +12,9 @@ import { useNotificationState, NotificationList } from '../components/ui/Notific
 import { getWsUrl, closeConnection, closeAllConnections } from '../services/api';
 import type { RuleProvider } from '../types/rule-providers';
 import type { RouteLogicRule } from '../types/singbox';
+import type { Policy } from '../types/policy';
 import type { LeafRule } from '../components/AdvancedRuleEditor/types';
+import { getPolicyRuleSet } from '../services/policy';
 import './Connections.css';
 
 interface Connection {
@@ -51,6 +53,60 @@ interface ConnectionsProps {
   isActive?: boolean;
 }
 
+/** 链路 chips:单行显示,整条链路放不下时只显示最前面一个 */
+function ChainChips({ chains, getLabel }: { chains: string[]; getLabel: (tag: string) => string }) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const [showFirstOnly, setShowFirstOnly] = useState(false);
+
+  useLayoutEffect(() => {
+    const wrap = wrapRef.current;
+    const measure = measureRef.current;
+    if (!wrap || !measure) return;
+    const update = () => {
+      const needFirstOnly = chains.length > 1 && measure.scrollWidth > wrap.clientWidth + 1;
+      setShowFirstOnly(prev => (prev === needFirstOnly ? prev : needFirstOnly));
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(wrap);
+    return () => observer.disconnect();
+  }, [chains]);
+
+  if (chains.length === 0) return <span className="conn-subtle">-</span>;
+
+  const labels = chains.map(getLabel);
+  const fullTitle = chains
+    .map((chain, idx) => (labels[idx] !== chain ? `${labels[idx]} (${chain})` : chain))
+    .join(' → ');
+  const indices = showFirstOnly ? [0] : chains.map((_, idx) => idx);
+
+  return (
+    <div className="relative min-w-0">
+      <div ref={wrapRef} className="flex items-center gap-1 min-w-0 flex-nowrap overflow-hidden conn-chain-wrap">
+        {indices.map((idx) => {
+          const chain = chains[idx];
+          const displayChain = labels[idx];
+          const title = showFirstOnly
+            ? fullTitle
+            : (displayChain !== chain ? `${displayChain} (${chain})` : chain);
+          return (
+            <span key={`${chain}-${idx}`} className="conn-chain-chip" title={title}>
+              {displayChain}
+            </span>
+          );
+        })}
+      </div>
+      {/* 隐藏的测量层:始终按完整链路宽度测量,避免只显示第一个后反复抖动 */}
+      <div ref={measureRef} aria-hidden="true" className="conn-chain-measure flex items-center gap-1">
+        {chains.map((chain, idx) => (
+          <span key={`${chain}-measure-${idx}`} className="conn-chain-chip">{labels[idx]}</span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function Connections({ isActive = true }: ConnectionsProps) {
   const { t } = useTranslation();
   const { apiUrl, apiSecret } = useApi();
@@ -64,6 +120,8 @@ export function Connections({ isActive = true }: ConnectionsProps) {
   const [showAddToRuleSetModal, setShowAddToRuleSetModal] = useState(false);
   const [targetConn, setTargetConn] = useState<Connection | null>(null);
   const [ruleProviders, setRuleProviders] = useState<RuleProvider[]>([]);
+  const [ruleSetNames, setRuleSetNames] = useState<Record<string, string>>({});
+  const [policies, setPolicies] = useState<Policy[]>([]);
   const [selectedProviderId, setSelectedProviderId] = useState<string>('');
   const [newRuleSetName, setNewRuleSetName] = useState('');
   const [isCreatingNew, setIsCreatingNew] = useState(false);
@@ -161,6 +219,95 @@ export function Connections({ isActive = true }: ConnectionsProps) {
       }
     };
   }, [apiUrl, apiSecret, isActive]);
+
+  // 加载规则集 id -> 名称映射(自定义 + 内置)与策略列表,
+  // 用于把连接规则里的 rule_set id 显示为名称,以及将规则集与策略完整匹配后直接显示策略名
+  useEffect(() => {
+    if (!isActive) return;
+    let mounted = true;
+    const loadRuleSetNames = async () => {
+      try {
+        const [groups, policyList] = await Promise.all([
+          window.ipcRenderer.core.getAllRuleSetsGrouped(),
+          window.ipcRenderer.db.getPolicies() as Promise<Policy[]>,
+        ]);
+        const map: Record<string, string> = {};
+        for (const group of groups || []) {
+          for (const item of group.items || []) {
+            if (item?.id && item?.name) map[item.id] = item.name;
+          }
+        }
+        if (mounted) {
+          setRuleSetNames(map);
+          setPolicies(Array.isArray(policyList) ? policyList : []);
+        }
+      } catch (err) {
+        console.error('Failed to load rule set names:', err);
+      }
+    };
+    void loadRuleSetNames();
+    return () => {
+      mounted = false;
+    };
+  }, [isActive]);
+
+  // 规则集组合(忽略顺序) -> 策略名称;启用中的策略优先
+  const policyNameByRuleSets = useMemo(() => {
+    const map = new Map<string, string>();
+    const ordered = [...policies].sort(
+      (a, b) => Number(b.enabled !== false) - Number(a.enabled !== false)
+    );
+    for (const policy of ordered) {
+      if (!policy?.name) continue;
+      const ruleSet = getPolicyRuleSet(policy);
+      if (!ruleSet?.length) continue;
+      const key = [...new Set(ruleSet.filter(Boolean))].sort().join('\u0000');
+      if (key && !map.has(key)) map.set(key, policy.name);
+    }
+    return map;
+  }, [policies]);
+
+  // 出站/代理链内部 tag 的显示名称
+  const getChainLabel = useCallback((tag: string): string => {
+    switch (tag) {
+      case 'selector_out':
+        return t('outbound.proxy');
+      case 'direct_out':
+        return t('outbound.directOut');
+      case 'block_out':
+        return t('outbound.blockOut');
+      case 'final':
+        return t('outbound.finalSelector');
+      case 'chain_front_out':
+        return t('outbound.chainFront');
+      case 'chain_back_out':
+        return t('outbound.chainBack');
+      default:
+        // 连接页原样显示节点名称，不做解析或裁剪
+        return tag;
+    }
+  }, [t]);
+
+  // 将 sing-box 连接规则文本里的 rule_set id / 内部出站 tag 转为名称
+  const formatRule = useCallback((rule: string): string => {
+    if (!rule) return '';
+    // rule_set 列表与某条策略完整匹配时,直接显示策略名称,不再显示规则集列表与 => route(...)
+    const exactRuleSet = rule.match(/^rule_set=\[([^\]]*)\]\s*(?:=>\s*route\([^)]*\))?\s*$/);
+    if (exactRuleSet) {
+      const tokens = exactRuleSet[1].trim().split(/[\s,]+/).filter(Boolean);
+      const key = [...new Set(tokens)].sort().join('\u0000');
+      const policyName = policyNameByRuleSets.get(key);
+      if (policyName) return policyName;
+    }
+    const ruleSetLabel = (tag: string) => ruleSetNames[tag] || tag;
+    let text = rule.replace(/rule_set=\[([^\]]*)\]/g, (_match, inner: string) => {
+      const tokens = inner.trim().split(/[\s,]+/).filter(Boolean);
+      return `rule_set=[${tokens.map(ruleSetLabel).join(' / ')}]`;
+    });
+    text = text.replace(/rule_set=(?!\[)([^\s\]]+)/g, (_match, tag: string) => `rule_set=${ruleSetLabel(tag)}`);
+    text = text.replace(/route\(([^)]+)\)/g, (_match, tag: string) => `route(${getChainLabel(tag.trim())})`);
+    return text;
+  }, [ruleSetNames, getChainLabel, policyNameByRuleSets]);
 
   const handleCloseConnection = async (id: string) => {
     try {
@@ -480,26 +627,17 @@ export function Connections({ isActive = true }: ConnectionsProps) {
 
                   {/* 链路 */}
                   <div className="conn-list-col-chain">
-                    <div className="flex items-center gap-1 min-w-0 flex-wrap conn-chain-wrap">
-                      {conn.chains.length > 0 ? conn.chains.map((chain, idx) => {
-                        const isLast = idx === conn.chains.length - 1;
-                        const displayChain = isLast
-                          ? (chain === 'selector_out' ? t('outbound.proxy')
-                            : chain === 'direct_out' ? t('outbound.directOut')
-                            : chain === 'block_out' ? t('outbound.blockOut')
-                            : chain === 'final' ? t('outbound.finalSelector')
-                            : chain)
-                          : chain;
-                        return (
-                          <span key={chain + idx} className="conn-chain-chip" title={chain}>{displayChain}</span>
-                        );
-                      }) : <span className="conn-subtle">-</span>}
-                    </div>
+                    <ChainChips chains={conn.chains} getLabel={getChainLabel} />
                   </div>
 
                   {/* 规则 */}
                   <div className="conn-list-col-rule">
-                    <span className="conn-rule truncate" title={conn.rule}>{conn.rule || '-'}</span>
+                    <span
+                      className="conn-rule truncate"
+                      title={formatRule(conn.rule) || '-'}
+                    >
+                      {formatRule(conn.rule) || '-'}
+                    </span>
                   </div>
 
                   {/* 流量 */}

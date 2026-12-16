@@ -1,18 +1,16 @@
-import React, { useMemo, useCallback } from 'react';
+import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Lightbulb, ChevronRight } from 'lucide-react';
-import { Badge } from '../../components/ui/Surface';
+import { Lightbulb, ChevronRight, Code2, Globe } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import type { DnsPolicy } from '../../types/dns-policy';
 import { PolicyListTable, type ColumnDef } from '../../components/PolicyListTable';
-import { getPolicyServer, getPolicyMatchCount, getServerLabel } from './utils';
+import { getPolicyServer, getPolicyMatchCount, getServerLabel, getServerTone } from './utils';
 import { DnsPolicyRowDropdown } from './DnsPolicyRowDropdown';
+import { DnsPolicyEmptyState } from './DnsPolicyEmptyState';
 
 interface DnsPolicyListCardProps {
     policies: DnsPolicy[];
     dnsServers: Array<{ id: string; name?: string }>;
-    availableOutbounds: Array<{ tag: string; type: string }>;
-    profileDnsPolicies: Record<string, string>;
     onAdd: () => void;
     onEdit: (policy: DnsPolicy) => void;
     onViewDetail: (policy: DnsPolicy) => void;
@@ -28,8 +26,6 @@ interface DnsPolicyListCardProps {
 export function DnsPolicyListCard({
     policies,
     dnsServers,
-    availableOutbounds,
-    profileDnsPolicies,
     onAdd,
     onEdit,
     onViewDetail,
@@ -41,35 +37,18 @@ export function DnsPolicyListCard({
 }: DnsPolicyListCardProps) {
     const { t } = useTranslation();
 
-    // 从profileDnsPolicies获取preferred_server（订阅服务器）
-    const getSubscriptionServer = useCallback((policy: DnsPolicy): string | undefined => {
-        return profileDnsPolicies[policy.id];
-    }, [profileDnsPolicies]);
-
-    // 列定义
+    // 列定义(新版数据结构:per-profile preferred_server 已移除)
     const columns: ColumnDef<DnsPolicy>[] = useMemo(() => [
         {
             id: 'name',
             header: t('policies.tableColName'),
-            width: 'minmax(100px, 1.5fr)',
-        },
-        {
-            id: 'type',
-            header: t('policies.tableColType'),
-            width: '56px',
-            align: 'center',
+            width: 'minmax(140px, 1.6fr)',
         },
         {
             id: 'dnsServer',
             header: t('policies.tableColDnsServer'),
-            width: 'minmax(80px, 0.8fr)',
+            width: 'minmax(90px, 0.8fr)',
             align: 'center',
-            nowrap: true,
-        },
-        {
-            id: 'preferredDns',
-            header: t('policies.tableColPreferredDns'),
-            width: 'minmax(90px, 1fr)',
             nowrap: true,
         },
     ], [t]);
@@ -78,67 +57,53 @@ export function DnsPolicyListCard({
     const searchFields = useMemo(() => (policy: DnsPolicy) => {
         const serverId = getPolicyServer(policy);
         const dnsServer = serverId ? dnsServers.find(s => s.id === serverId) : null;
-        const fields = [
+        return [
             policy.name,
             serverId,
             dnsServer?.id,
             dnsServer?.name,
             getServerLabel(serverId, t),
-            getSubscriptionServer(policy),
         ];
-        return fields;
-    }, [dnsServers, getSubscriptionServer, t]);
+    }, [dnsServers, t]);
 
     // 单元格渲染
     const renderCell = (policy: DnsPolicy, columnId: string, _index: number) => {
         switch (columnId) {
-            case 'name':
-                return <span className="truncate text-[13px] font-medium text-[var(--app-text)]">{policy.name}</span>;
-            case 'type':
+            case 'name': {
+                const isRaw = policy.type === 'raw';
+                const ruleCount = getPolicyMatchCount(policy);
                 return (
-                    <div className="flex items-center justify-center h-full">
-                        <span className="inline-flex items-center rounded-md border border-[var(--app-stroke)]/70 px-1.5 py-0.5 text-[11px] font-semibold text-[var(--app-text-secondary)] tracking-wide">
-                            {policy.type === 'raw' ? t('policies.typeRaw') : t('policies.typeStandard')}
+                    <div className="policy-name-cell">
+                        <span className={cn('policy-row-icon', isRaw && 'policy-row-icon-muted')}>
+                            {isRaw ? <Code2 /> : <Globe />}
                         </span>
+                        <div className="policy-name-text">
+                            <span className="policy-row-title" title={policy.name}>{policy.name}</span>
+                            <span className="policy-row-subtitle">
+                                {isRaw ? t('common.rawJson') : t('common.totalRules', { count: ruleCount })}
+                            </span>
+                        </div>
                     </div>
                 );
-            case 'dnsServer':
+            }
+            case 'dnsServer': {
+                const serverId = getPolicyServer(policy);
+                if (!serverId) return null;
+                const dnsServer = dnsServers.find(s => s.id === serverId);
+                const displayLabel = dnsServer ? (dnsServer.name || dnsServer.id) : getServerLabel(serverId, t);
+                const tone = getServerTone(serverId);
                 return (
-                    <div className="flex items-center justify-center gap-1 flex-wrap">
-                        {(() => {
-                            const serverId = getPolicyServer(policy);
-                            const dnsServer = serverId ? dnsServers.find(s => s.id === serverId) : null;
-                            const displayLabel = dnsServer ? (dnsServer.name || dnsServer.id) : getServerLabel(serverId, t);
-                            return serverId ? (
-                                <span
-                                    className="inline-flex items-center rounded-full border border-[var(--app-accent-border)]/60 bg-gradient-to-b from-[var(--app-accent-soft)]/50 to-[var(--app-accent-soft)]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--app-accent-strong)] shadow-sm"
-                                    title={displayLabel}
-                                >
-                                    {displayLabel}
-                                </span>
-                            ) : null;
-                        })()}
-                    </div>
+                    <span
+                        className={cn('policy-chip', tone !== 'neutral' && `policy-chip-${tone}`)}
+                        title={displayLabel}
+                    >
+                        {displayLabel}
+                    </span>
                 );
+            }
             case 'preferredDns':
-                return (
-                    <div className="flex flex-wrap gap-1 overflow-hidden">
-                        {(() => {
-                            const preferredServer = getSubscriptionServer(policy);
-                            if (!preferredServer) return null;
-                            const dnsServer = dnsServers.find(s => s.id === preferredServer);
-                            const displayTag = dnsServer?.name || dnsServer?.id || preferredServer;
-                            return (
-                                <span
-                                    className="policy-chip"
-                                    title={displayTag}
-                                >
-                                    {displayTag}
-                                </span>
-                            );
-                        })()}
-                    </div>
-                );
+                // 新版数据结构:per-profile preferred_server 已移除
+                return null;
             default:
                 return null;
         }
@@ -202,6 +167,7 @@ export function DnsPolicyListCard({
                 renderDropdown={renderDropdown}
                 onReorder={policies.length > 0 ? onReorder : undefined}
                 noMatchText={t('policies.noMatchingPolicies')}
+                emptyState={<DnsPolicyEmptyState onAdd={onAdd} />}
                 toolbarAboveExtra={unmatchedServerLabel}
             />
         </div>

@@ -2,38 +2,17 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Globe, Ban, ArrowRightCircle, HelpCircle } from 'lucide-react';
-import { cn } from '../../lib/utils';
-import { POLICY_FINAL_OPTION_DEFS } from '../../types/policy';
+import { X, HelpCircle } from 'lucide-react';
+import { OutboundSelector } from '../../components/OutboundSelector';
 
 interface PolicySettingsModalProps {
     open: boolean;
-    policyFinalOutbound: 'direct_out' | 'block_out' | 'selector_out';
+    /** 未匹配出站(代理/直连/拒绝 + 区域节点组,与策略出站来源一致) */
+    policyFinalOutbound: string;
     saving: boolean;
     onClose: () => void;
-    onPolicyFinalOutboundChange: (value: 'direct_out' | 'block_out' | 'selector_out') => void;
+    onPolicyFinalOutboundChange: (value: string) => void;
 }
-
-const outboundIcons = {
-    direct_out: Globe,
-    block_out: Ban,
-    selector_out: ArrowRightCircle,
-};
-
-const outboundColors = {
-    direct_out: {
-        selected: 'border-emerald-400/60 bg-emerald-500/10 text-emerald-400 dark:text-emerald-300',
-        icon: 'text-emerald-500 dark:text-emerald-400',
-    },
-    block_out: {
-        selected: 'border-red-400/60 bg-[var(--app-danger-soft)] text-[var(--app-danger)]',
-        icon: 'text-[var(--app-danger)]',
-    },
-    selector_out: {
-        selected: 'border-blue-400/60 bg-blue-500/10 text-blue-400 dark:text-blue-300',
-        icon: 'text-blue-500 dark:text-blue-400',
-    },
-};
 
 export function PolicySettingsModal({
     open,
@@ -43,11 +22,6 @@ export function PolicySettingsModal({
     onPolicyFinalOutboundChange,
 }: PolicySettingsModalProps) {
     const { t } = useTranslation();
-
-    const handleOutboundChange = (value: 'direct_out' | 'block_out' | 'selector_out') => {
-        onPolicyFinalOutboundChange(value);
-        onClose();
-    };
 
     if (!open) return null;
 
@@ -96,54 +70,12 @@ export function PolicySettingsModal({
                             </p>
                         </div>
 
-                        {/* Options as Cards */}
-                        <div className="space-y-2">
-                            {POLICY_FINAL_OPTION_DEFS.map(option => {
-                                const Icon = outboundIcons[option.value];
-                                const colors = outboundColors[option.value];
-                                const isSelected = policyFinalOutbound === option.value;
-
-                                return (
-                                    <button
-                                        key={option.value}
-                                        type="button"
-                                        disabled={saving}
-                                        onClick={() => handleOutboundChange(option.value)}
-                                        className={cn(
-                                            "w-full flex items-center gap-3 px-4 py-3 rounded-[12px] border-2 transition-all text-left",
-                                            isSelected
-                                                ? colors.selected
-                                                : "border-[var(--app-stroke)] bg-[var(--app-panel)] hover:bg-[var(--app-hover)] text-[var(--app-text-secondary)]"
-                                        )}
-                                    >
-                                        <div className={cn(
-                                            "shrink-0 w-8 h-8 rounded-full flex items-center justify-center",
-                                            isSelected ? "bg-[var(--app-panel)]/60" : "bg-[var(--app-bg-secondary)]"
-                                        )}>
-                                            <Icon className={cn("w-4 h-4", isSelected ? colors.icon : "text-[var(--app-text-tertiary)]")} />
-                                        </div>
-                                        <div className="flex-1 min-w-0">
-                                            <div className="text-[13px] font-medium">
-                                                {t(option.labelKey)}
-                                            </div>
-                                            <div className="text-[11px] opacity-70 mt-0.5">
-                                                {t(`policies.finalOutbound.${option.value}Desc` as any)}
-                                            </div>
-                                        </div>
-                                        {isSelected && (
-                                            <div className={cn(
-                                                "shrink-0 w-5 h-5 rounded-full flex items-center justify-center",
-                                                "bg-current/20"
-                                            )}>
-                                                <svg className="w-3 h-3" viewBox="0 0 12 12" fill="currentColor">
-                                                    <path d="M10.28 2.28L4.5 8.06 1.72 5.28a.75.75 0 00-1.06 1.06l3.5 3.5a.75.75 0 001.06 0l6.5-6.5a.75.75 0 00-1.06-1.06z" />
-                                                </svg>
-                                            </div>
-                                        )}
-                                    </button>
-                                );
-                            })}
-                        </div>
+                        {/* 出站来源选择器(与编辑策略弹窗一致:代理/直连/拒绝 + 区域节点组) */}
+                        <OutboundSelector
+                            value={policyFinalOutbound}
+                            onChange={(tag) => { if (tag) void onPolicyFinalOutboundChange(tag); }}
+                            disabled={saving}
+                        />
 
                         {/* Help hint */}
                         <div className="flex items-start gap-2 pt-2 px-1">

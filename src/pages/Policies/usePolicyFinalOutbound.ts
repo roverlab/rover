@@ -1,31 +1,32 @@
 import { useState, useEffect, useCallback } from 'react';
+import { getGroupNamesFromSettings, isValidOutboundSource } from '../../services/outbound-sources';
 
-export type PolicyFinalOutboundValue = 'direct_out' | 'block_out' | 'selector_out';
+/**
+ * 未匹配出站(policy-final-outbound)
+ * 新版数据结构:取值为 代理/直连/拒绝 + 区域节点组 之一(与策略出站来源一致)
+ */
+export type PolicyFinalOutboundValue = string;
+
+/** 读取并校验已保存的值:非法(如旧订阅节点值)时回退代理 */
+async function loadValidFinalOutbound(): Promise<string> {
+    const saved = await window.ipcRenderer.db.getSetting('policy-final-outbound', 'selector_out');
+    const settings = await window.ipcRenderer.db.getAllSettings();
+    return isValidOutboundSource(saved, getGroupNamesFromSettings(settings)) ? saved : 'selector_out';
+}
 
 export function usePolicyFinalOutbound() {
     const [value, setValue] = useState<PolicyFinalOutboundValue>('selector_out');
     const [saving, setSaving] = useState(false);
 
     useEffect(() => {
-        const load = async () => {
-            try {
-                const saved = await window.ipcRenderer.db.getSetting('policy-final-outbound', 'selector_out');
-                if (saved === 'direct_out' || saved === 'block_out' || saved === 'selector_out') {
-                    setValue(saved);
-                }
-            } catch (err) {
-                console.error('Failed to load policy final outbound:', err);
-            }
-        };
-        load();
+        loadValidFinalOutbound()
+            .then(setValue)
+            .catch((err) => console.error('Failed to load policy final outbound:', err));
     }, []);
 
     const refresh = useCallback(async () => {
         try {
-            const saved = await window.ipcRenderer.db.getSetting('policy-final-outbound', 'selector_out');
-            if (saved === 'direct_out' || saved === 'block_out' || saved === 'selector_out') {
-                setValue(saved);
-            }
+            setValue(await loadValidFinalOutbound());
         } catch (err) {
             console.error('Failed to refresh policy final outbound:', err);
         }

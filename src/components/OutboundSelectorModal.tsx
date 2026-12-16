@@ -7,8 +7,12 @@ import { X, Search, RefreshCw, Clock, Check } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useApi } from '../contexts/ApiContext';
 import { fetchProxies } from '../services/api';
+import { FIXED_OUTBOUND_SOURCES, OUTBOUND_SOURCE_LABEL_KEYS } from '../services/outbound-sources';
 
 export type OutboundItem = { tag: string; type: string; all?: string[]; delay?: number };
+
+/** 内置出站来源(代理/直连/拒绝):不参与延迟测速,不显示延迟/超时 */
+const BUILTIN_SOURCE_TAGS = new Set(FIXED_OUTBOUND_SOURCES.map(s => s.tag));
 
 type OutboundSelectorModalPropsBase = {
     open: boolean;
@@ -66,6 +70,13 @@ export function OutboundSelectorModal(props: OutboundSelectorModalProps) {
     const preferredOutbound = !multiple ? props.preferredOutbound : null;
     const preferredOutbounds = multiple ? props.preferredOutbounds : [];
     const multiInitKey = multiple ? preferredOutbounds.join('\0') : '';
+
+    /** 显示名称:内置来源(代理/直连/拒绝)用本地化名称,区域节点组用分组名本身 */
+    const displayTag = (tag: string | null): string => {
+        if (!tag) return '';
+        const key = OUTBOUND_SOURCE_LABEL_KEYS[tag];
+        return key ? t(key) : tag;
+    };
 
     // 1. 使用本地状态，避免每次点击都触发父组件重绘导致弹窗卸载
     const [localSelected, setLocalSelected] = useState<string | null>(null);
@@ -129,7 +140,9 @@ export function OutboundSelectorModal(props: OutboundSelectorModalProps) {
     }, [open, multiple, preferredOutbound, multiInitKey, loadDelays]);
 
     // 判断节点是否超时（延迟为0或没有延迟数据但有其他节点有延迟）
+    // 内置出站来源(代理/直连/拒绝)不走内核测速,始终视为正常
     const isNodeTimeout = useCallback((tag: string): boolean => {
+        if (BUILTIN_SOURCE_TAGS.has(tag)) return false;
         const delay = delayMap[tag];
         if (delay === 0) return true;
         if (delay === undefined && hasAnyDelay) return true;
@@ -307,10 +320,12 @@ export function OutboundSelectorModal(props: OutboundSelectorModalProps) {
                                                 {active && <div className="w-2 h-2 rounded-full bg-[var(--app-accent)]" />}
                                             </div>
                                         )}
-                                        <span className="text-[13px] text-[var(--app-text)]">{ob.tag}</span>
-                                        <span className="text-[10px] text-[var(--app-text-quaternary)]">({ob.type})</span>
-                                        {/* 延迟显示 - 加载中显示转圈，有延迟显示数值，无延迟但有其他节点有延迟时显示超时 */}
-                                        {loadingDelays ? (
+                                        <span className="text-[13px] text-[var(--app-text)]">{displayTag(ob.tag)}</span>
+                                        {!BUILTIN_SOURCE_TAGS.has(ob.tag) && (
+                                            <span className="text-[10px] text-[var(--app-text-quaternary)]">({ob.type})</span>
+                                        )}
+                                        {/* 延迟显示 - 内置来源不显示;加载中显示转圈,有延迟显示数值,无延迟但有其他节点有延迟时显示超时 */}
+                                        {!BUILTIN_SOURCE_TAGS.has(ob.tag) && (loadingDelays ? (
                                             <RefreshCw className="w-3 h-3 animate-spin text-[var(--app-accent)]" />
                                         ) : hasDelay ? (
                                             <span className={cn("text-[10px] font-mono ml-1", getDelayClass(delay))}>
@@ -318,7 +333,7 @@ export function OutboundSelectorModal(props: OutboundSelectorModalProps) {
                                             </span>
                                         ) : showAsTimeout ? (
                                             <span className="text-[10px] font-mono ml-1 text-[var(--app-danger)]">Timeout</span>
-                                        ) : null}
+                                        ) : null)}
                                     </div>
                                 );
                             })}
@@ -337,7 +352,7 @@ export function OutboundSelectorModal(props: OutboundSelectorModalProps) {
                                 {multiple
                                     ? t('outboundSelector.selectedCount', { count: localSelectedMulti.length })
                                     : localSelected
-                                      ? t('outboundSelector.selectedLabel', { name: localSelected })
+                                      ? t('outboundSelector.selectedLabel', { name: displayTag(localSelected) })
                                       : t('outboundSelector.noneSelected')}
                             </span>
                             {multiple ? (

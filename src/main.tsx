@@ -1,3 +1,5 @@
+// IPC 兼容层(必须最先加载,为 window.ipcRenderer 提供统一 API)
+import './tauri-shim';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';

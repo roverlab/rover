@@ -2,7 +2,6 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DnsPolicy } from '../../types/dns-policy';
 import { getDnsPolicyRuleSet } from '../../services/dns-policy';
-import { DNS_SERVER_OPTIONS } from '../../types/dns-policy';
 import {
     PolicyEditModalBase,
     type PolicyEditFormStateBase,
@@ -15,12 +14,11 @@ import {
     type BasePolicy,
     type PolicyFieldDataConfig,
 } from '../Policies/PolicyEditModalBaseContainer';
-import { cn } from '../../lib/utils';
-import { Select } from '../../components/ui/Field';
 
+// 新版数据结构:DNS 策略只绑定全局 DNS 服务器(server 字段),
+// per-profile 的 preferred_server(订阅 DNS 服务器)概念已移除
 export interface DnsPolicyEditFormState extends PolicyEditFormStateBase {
     server: string;
-    dnsServerId: string | null;
 }
 
 export interface DnsPolicyEditModalContainerProps {
@@ -45,13 +43,8 @@ const DNS_FIELD_CONFIG_BASE: Omit<PolicyFieldConfig<DnsPolicyEditFormState>, 'fi
     options: [], // 动态加载
 };
 
-// 使用工厂函数创建 getInitialFormState，额外字段为 dnsServerId
-const getInitialFormState = createGetInitialFormState(
-    DNS_FIELD_DATA_CONFIG,
-    () => ({ dnsServerId: null }) as Partial<DnsPolicyEditFormState>
-);
+const getInitialFormState = createGetInitialFormState(DNS_FIELD_DATA_CONFIG);
 
-// 使用工厂函数创建 buildPolicyData
 const buildPolicyData = createBuildPolicyData(
     DNS_FIELD_DATA_CONFIG,
     () => ({})
@@ -77,26 +70,13 @@ export function DnsPolicyEditModalContainer({
             addNotification={addNotification}
             getPolicyRuleSet={(policy) => getDnsPolicyRuleSet(policy as unknown as DnsPolicy)}
             getInitialFormState={getInitialFormState}
-            buildPolicyData={(params) => buildPolicyData({ ...params, addNotification, t })}
-            savePolicy={async ({ editingPolicy, policyData, form }) => {
+            buildPolicyData={(params) => buildPolicyData({ ...params, addNotification })}
+            savePolicy={async ({ editingPolicy, policyData }) => {
                 const dnsPolicy = editingPolicy as unknown as DnsPolicy | null;
-                let policyId: string;
                 if (dnsPolicy) {
                     await window.ipcRenderer.db.updateDnsPolicy(dnsPolicy.id, policyData);
-                    policyId = dnsPolicy.id;
                 } else {
-                    policyId = await window.ipcRenderer.db.addDnsPolicy(policyData);
-                }
-
-                // 保存dnsServerId到profile_dns_policy
-                try {
-                    const selectedProfileResult = await window.ipcRenderer.core.getSelectedProfile();
-                    const currentProfileId = selectedProfileResult?.profile?.id;
-                    if (currentProfileId) {
-                        await window.ipcRenderer.db.setProfileDnsPolicy(currentProfileId, policyId, form.dnsServerId);
-                    }
-                } catch (profileErr) {
-                    console.error('Failed to save profile dns policy:', profileErr);
+                    await window.ipcRenderer.db.addDnsPolicy(policyData);
                 }
 
                 // 异步生成配置，不阻塞UI
@@ -127,21 +107,8 @@ export function DnsPolicyEditModalContainer({
                                     .filter(s => s.enabled !== false)
                             );
                         });
-                        // 加载已保存的dnsServerId
-                        if (policy) {
-                            window.ipcRenderer.core.getSelectedProfile().then((selectedProfileResult: any) => {
-                                const currentProfileId = selectedProfileResult?.profile?.id;
-                                if (currentProfileId) {
-                                    window.ipcRenderer.db.getProfileDnsPolicyByPolicyId(currentProfileId, policy.id).then((profilePolicy: any) => {
-                                        if (profilePolicy?.preferred_server) {
-                                            onFormChange({ dnsServerId: profilePolicy.preferred_server });
-                                        }
-                                    });
-                                }
-                            });
-                        }
                     }
-                }, [open, policy?.id]);
+                }, [open]);
 
                 // 构建动态的DNS服务器选项（显示 name，值使用 id）
                 const dynamicDnsServerOptions = React.useMemo(() => {
@@ -150,28 +117,6 @@ export function DnsPolicyEditModalContainer({
                         label: s.name ? `${s.name} (${s.type})` : `${s.id} (${s.type})`,
                     }));
                 }, [dnsServers]);
-
-                // 订阅DNS服务器选择器 - 作为 extraFields 传入（使用普通Select）
-                const extraFields = dnsServers && dnsServers.length > 0 && (
-                    <>
-                        <div className="space-y-1.5">
-                            <label className="text-[12px] font-medium text-[var(--app-text-secondary)] pl-1">{t('policies.tableColPreferredDns')}</label>
-                            <Select
-                                value={form.dnsServerId || ''}
-                                onChange={(e) => onFormChange({ dnsServerId: e.target.value || null })}
-                                className="w-full"
-                            >
-                                <option value="">{t('dnsPolicies.preferredDnsPlaceholder')}</option>
-                                {dnsServers.map((server) => (
-                                    <option key={server.id} value={server.id}>
-                                        {server.name || server.id} ({server.type})
-                                    </option>
-                                ))}
-                            </Select>
-                            <p className="text-[11px] text-[var(--app-text-quaternary)] pl-1">{t('dnsPolicies.preferredDnsHint')}</p>
-                        </div>
-                    </>
-                );
 
                 // 构建动态的fieldConfig
                 const dynamicFieldConfig: PolicyFieldConfig<DnsPolicyEditFormState> = {
@@ -195,7 +140,6 @@ export function DnsPolicyEditModalContainer({
                         addNotification={addNotification}
                         fieldConfig={dynamicFieldConfig}
                         ruleFieldsEditorTitle={t('common.ruleEditor')}
-                        extraFields={extraFields}
                     />
                 );
             }}
