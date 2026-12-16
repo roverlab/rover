@@ -13,6 +13,9 @@ coverage/
 # Tauri 打包图标:由 scripts/gen-icons.cjs 从 public/icon.png 在构建时生成
 /src-tauri/icons/
 
+# Tauri 构建时自动生成的权限 schema
+/src-tauri/gen/schemas/
+
 # 忽略 resources 文件夹下的所有内容
 /resources/*
 
