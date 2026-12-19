@@ -141,9 +141,6 @@ jobs:
             src/dist/releases/*.exe
             src/dist/releases/*.zip
             src/dist/releases/*.dmg
-            src/dist/releases/*.sha256
-            src/dist/releases/install.ps1
-            src/dist/releases/install.sh
 
   release:
     name: Publish Release
@@ -169,8 +166,5 @@ jobs:
             release-assets/*.exe
             release-assets/*.zip
             release-assets/*.dmg
-            release-assets/*.sha256
-            release-assets/install.ps1
-            release-assets/install.sh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
