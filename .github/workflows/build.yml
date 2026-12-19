@@ -75,13 +75,31 @@ jobs:
           GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} CGO_ENABLED=0 \
             go build -ldflags="-s -w" -o "../resources/roverservice${suffix}" .
 
+      - name: Resolve version
+        run: |
+          node -e '
+          const fs = require("fs");
+          const file = "src/nsgo.yaml";
+          let yaml = fs.readFileSync(file, "utf8");
+          let version = "";
+          if (process.env.GITHUB_REF_TYPE === "tag") {
+            version = (process.env.GITHUB_REF_NAME || "").replace(/^v/, "");
+          }
+          if (!version) {
+            const match = yaml.match(/^version:\s*(.+)$/m);
+            version = match ? match[1].trim().replace(/"/g, "") : "0.0.0";
+          }
+          yaml = yaml.replace(/^version:.*$/m, "version: " + version);
+          fs.writeFileSync(file, yaml);
+          fs.appendFileSync(process.env.GITHUB_ENV, "ROVER_VERSION=" + version + "\n");
+          console.log("Rover version: " + version);
+          '
+
       - name: Generate build info
         run: |
           node -e '
           const fs = require("fs");
-          const yaml = fs.readFileSync("src/nsgo.yaml", "utf8");
-          const match = yaml.match(/^version:\s*(.+)$/m);
-          const version = match ? match[1].trim().replace(/"/g, "") : "0.0.0";
+          const version = process.env.ROVER_VERSION;
           fs.writeFileSync("resources/build.json", JSON.stringify({
             appVersion: version,
             singboxVersion: process.env.SINGBOX_VERSION,
