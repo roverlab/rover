@@ -2,6 +2,10 @@ name: Rover
 id: dev.nsgo.rover
 version: 0.4.0
 
+icon:
+  png: assets/rover-icon.png
+  windows: assets/rover-icon.png
+
 dev:
   target: native
   hot_reload: true

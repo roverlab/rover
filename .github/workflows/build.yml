@@ -4,7 +4,6 @@ on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
 
 permissions:
   contents: write
@@ -81,13 +80,10 @@ jobs:
           const fs = require("fs");
           const file = "src/nsgo.yaml";
           let yaml = fs.readFileSync(file, "utf8");
-          let version = "";
-          if (process.env.GITHUB_REF_TYPE === "tag") {
-            version = (process.env.GITHUB_REF_NAME || "").replace(/^v/, "");
-          }
+          const version = (process.env.GITHUB_REF_NAME || "").replace(/^v/, "");
           if (!version) {
-            const match = yaml.match(/^version:\s*(.+)$/m);
-            version = match ? match[1].trim().replace(/"/g, "") : "0.0.0";
+            console.error("Missing release tag");
+            process.exit(1);
           }
           yaml = yaml.replace(/^version:.*$/m, "version: " + version);
           fs.writeFileSync(file, yaml);
