@@ -25,7 +25,7 @@ go tool nsgo dev
 node scripts/pack.mjs windows_x64
 ```
 
-默认数据库在用户配置目录的 `roverlab.rover/nsgo-tsx-rover/database.json`。文件不存在时创建空库，不读取、不复制 Rover 正式库。
+默认数据库在用户配置目录的 `roverlab.rover/data/database.json`。文件不存在时创建空库，不读取、不复制 Rover 正式库。
 
 ```bash
 go run . --db path/to/database.json

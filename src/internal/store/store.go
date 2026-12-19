@@ -1506,7 +1506,7 @@ func DemoPath() (string, error) {
 	if err != nil || base == "" {
 		base = "."
 	}
-	return filepath.Join(base, "roverlab.rover", "nsgo-tsx-rover", "database.json"), nil
+	return filepath.Join(base, "roverlab.rover", "data", "database.json"), nil
 }
 
 // PresetsDir looks for resources/presets next to the executable and up the
