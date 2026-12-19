@@ -1,37 +1,14 @@
-node_modules/
-build/
-dist/
-coverage/
 .DS_Store
 *.log
 .env*
 !.env.example
-/release/
-
-/public/icon.ico
-
-# Tauri 打包图标:由 scripts/gen-icons.cjs 从 public/icon.png 在构建时生成
-/src-tauri/icons/
-
-# Tauri 构建时自动生成的权限 schema
-/src-tauri/gen/schemas/
-
-# 忽略 resources 文件夹下的所有内容
-/resources/*
-
-# 排除（保留）presets 目录
-!/resources/presets/
-
-# 确保 presets 目录下的内容也能被追踪
-!/resources/presets/**
-
-# 忽略 rulesets 目录（本地规则集缓存，不纳入版本控制）
-/resources/presets/rulesets/
-
 
 .codebuddy/
 .workbuddy/
 .cursor/
 
-src-tauri/target
-
+# 运行时资源：大体积二进制/缓存仅本地，presets 纳入版本控制
+/resources/*
+!/resources/presets/
+!/resources/presets/**
+/resources/presets/rulesets/

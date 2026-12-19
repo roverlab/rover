@@ -1,0 +1,17 @@
+name: Rover
+id: dev.nsgo.rover
+version: 0.4.0
+
+dev:
+  target: native
+  hot_reload: true
+
+build:
+  output: dist
+  open: false
+  targets: [windows_x64, macos_arm64, linux_x64, web]
+
+# The TSX plugin compiles the native TSX screens ahead for builds and reloads them in nsgo dev,
+# type-checks it in nsgo check and runs its *.test.tsx in nsgo test.
+plugins:
+  github.com/nsgo-dev/nsgo-tsx/cmd/nsgo-tsx:

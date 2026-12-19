@@ -1,0 +1,84 @@
+package rover
+
+import (
+	"context"
+	"runtime"
+	"strings"
+	"sync"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+)
+
+// Tray commands that act on the TSX shell's own view state are forwarded to
+// the handler the shell registers on mount. The tray itself lives in Go so
+// macOS can use a template icon that follows the menu bar's appearance.
+var trayCommandHook struct {
+	mu sync.Mutex
+	fn func(string)
+}
+
+// appRegisterTrayHandler receives the TSX shell's tray command handler.
+// It is async so nsgo-tsx converts the JS callback into a Go func that
+// calls back on the engine goroutine.
+func appRegisterTrayHandler(_ context.Context, handler func(string)) error {
+	trayCommandHook.mu.Lock()
+	trayCommandHook.fn = handler
+	trayCommandHook.mu.Unlock()
+	return nil
+}
+
+// dispatchTrayCommand runs the TSX shell's handler for command when mounted.
+func dispatchTrayCommand(command string) {
+	trayCommandHook.mu.Lock()
+	fn := trayCommandHook.fn
+	trayCommandHook.mu.Unlock()
+	if fn != nil {
+		fn(command)
+	}
+}
+
+// createNativeTray adds the native tray icon and its menu. On macOS the PNG
+// is used as a template image so the system draws it in the menu bar's
+// colors; Windows and Linux use the image as-is.
+func createNativeTray(cx *core.Scope, icon []byte) *desktop.Tray {
+	if len(icon) == 0 {
+		return nil
+	}
+	return desktop.NewTray(cx, desktop.TrayOptions{
+		Icon:     icon,
+		Template: runtime.GOOS == "darwin",
+		Tooltip:  "Rover",
+		OnClick:  func() { desktop.OrderFront(cx) },
+		Menu: func() []desktop.MenuItem {
+			mode := trayCurrentMode()
+			return []desktop.MenuItem{
+				{Label: "打开仪表盘", OnSelect: func() { dispatchTrayCommand("dashboard"); desktop.OrderFront(cx) }},
+				{Separator: true},
+				{Label: "规则模式", Checked: mode == "rule", OnSelect: func() { dispatchTrayCommand("mode:rule") }},
+				{Label: "全局模式", Checked: mode == "global", OnSelect: func() { dispatchTrayCommand("mode:global") }},
+				{Label: "直连模式", Checked: mode == "direct", OnSelect: func() { dispatchTrayCommand("mode:direct") }},
+				{Separator: true},
+				{Label: "复制代理环境变量", OnSelect: func() { dispatchTrayCommand("copy-proxy-env") }},
+				{Label: "退出", OnSelect: func() { _ = appQuit() }},
+			}
+		},
+	})
+}
+
+// trayCurrentMode reads the mode the same way the snapshot does, so the
+// check marks follow changes made from either the UI or the tray menu.
+func trayCurrentMode() string {
+	mu.Lock()
+	state := active
+	mu.Unlock()
+	if state == nil || state.db == nil {
+		return "rule"
+	}
+	switch mode := strings.ToLower(strings.TrimSpace(state.db.Setting("dashboard-mode", "rule"))); mode {
+	case "global", "direct":
+		return mode
+	default:
+		return "rule"
+	}
+}

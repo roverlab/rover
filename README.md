@@ -1,67 +1,64 @@
 <div align="center">
-  <img src="./public/icon.png" alt="Rover Logo" width="100">
-
-  <h1>Rover</h1>
-  <p><strong>Cross-platform sing-box GUI client · A truly visual configuration experience</strong></p>
-
+<img src="src/assets/rover-icon.png" alt="Rover Logo" width="100">
+<h1>Rover</h1>
+<p><strong>跨平台 sing-box 图形客户端 · 原生桌面配置体验</strong></p>
 <p>
-  <img src="https://img.shields.io/github/v/release/roverlab/rover?style=for-the-badge&logo=github" alt="Release">
-  <img src="https://img.shields.io/github/downloads/roverlab/rover/total?style=for-the-badge&color=orange" alt="Downloads">
-  <img src="https://img.shields.io/github/stars/roverlab/rover?style=for-the-badge" alt="Stars">
-  <img src="https://img.shields.io/badge/Platform-Win%20%7C%20Mac%20%7C%20Linux-blue?style=for-the-badge&logo=electron" alt="Platform">
-
-  <a href="./README.md">English</a> | <a href="./docs/README_zh-CN.md">简体中文</a> | <a href="./docs/README_zh-TW.md">繁體中文</a> | <a href="./docs/README_ja.md">日本語</a> | <a href="./docs/README_ko.md">한국어</a> | <a href="./docs/README_ru.md">Русский</a> | <a href="./docs/README_es.md">Español</a> | <a href="./docs/README_fa.md">فارسی</a>
+<a href="https://github.com/roverlab/rover/releases"><img src="https://img.shields.io/github/v/release/roverlab/rover?style=for-the-badge&logo=github" alt="Release"></a>
+<a href="https://github.com/roverlab/rover/releases"><img src="https://img.shields.io/github/downloads/roverlab/rover/total?style=for-the-badge&color=orange" alt="Downloads"></a>
+<a href="https://github.com/roverlab/rover"><img src="https://img.shields.io/github/stars/roverlab/rover?style=for-the-badge" alt="Stars"></a>
+<img src="https://img.shields.io/badge/Platform-Win%20%7C%20Mac%20%7C%20Linux-blue?style=for-the-badge&logo=electron" alt="Platform">
 </p>
-
 </div>
 
-**Rover** is a modern desktop client for sing-box, eliminating you from tedious handwritten JSON configurations and delivering a true **what-you-see-is-what-you-get** proxy experience.
+**Rover** 是一款基于 sing-box 的现代化跨平台桌面客户端，采用 Go 后端 + 原生桌面界面实现，界面由系统原生视图直接绘制（不使用 WebView）。告别手写 JSON 与命令行，为你提供**开箱即用、可视化**的代理体验。
 
-## ✨ Key Features
+## ✨ 核心特性
 
-- 🎨 **Fully Visualized**: Graphical editing of **routing rules** and **custom DNS**, with support for multiple protocols and ad blocking.
-- 🚀 **Enhanced DNS Engine**: Built-in high-performance concurrent DNS resolver — queries multiple upstream DNS servers simultaneously and automatically adopts the fastest response, drastically reducing DNS latency. Supports UDP / TCP / DoT / DoH protocol mixing, SOCKS5 proxy forwarding, Bootstrap pre-resolution, and Fallback failover — say goodbye to DNS loops and hijacking.
-- 🛡️ **TUN Mode**: Native support for TUN virtual network interfaces, enabling one-click takeover of system-wide traffic.
-- 🔄 **Seamless Clash Compatibility**: Fully compatible with Clash / Mihomo subscriptions and rule sets, allowing zero-cost migration for existing users.
-- 📦 **Out-of-the-box**: Built-in classic routing templates (e.g., domestic whitelist / global mode), eliminating complex setup.
-- 📊 **Real-time Monitoring**: View upload/download speeds, node latency, and active connections in real time.
+- ⚡ **轻量省资源**：原生控件渲染，无需 WebView；启动快、内存占用低，支持浅色 / 深色主题。
+- 🎨 **完全可视化**：图形化编辑策略规则、DNS 策略与规则集，支持预设模板一键导入。
+- 🛡️ **TUN 与系统代理**：一键接管全局流量，内置 RoverService 特权助手。
+- 🔄 **兼容 Clash**：兼容 Clash / Mihomo 订阅与规则集，支持远程订阅下载刷新。
+- 📊 **状态监控**：实时速率与流量、出口 IP 与地区定位、节点延迟测速、活动连接管理。
+- 📦 **开箱即用**：内置多套经典分流模板，导入即用；数据独立，仅读写自己的 `database.json`。
 
-## 🌐 Supported Protocols
+## 🌐 协议支持
+
 `Shadowsocks` / `VMess` / `VLESS (Reality)` / `Trojan` / `Hysteria2` / `TUIC` / `AnyTLS` / `HTTP/SOCKS5`
 
-## 📸 Screenshots
+## 📸 截图预览
 
 <div align="center">
-  <img src="./assets/screenshot11.png" alt="Rover Main Interface" width="800" style="border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
+<img src="screenshots/ScreenShot_2026-12-19_213015_660.png" alt="Rover 主界面" width="800" style="border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
 </div>
 
-## ⚡ Quick Start
+## ⚡ 快速开始
 
-1. **Download**: Visit [Releases](https://github.com/roverlab/rover/releases) to get the Windows / macOS / Linux versions.
-2. **Import**: Paste your subscription link or import a local file in the "Profiles" page.
-3. **Connect**: Apply a built-in template in the "Policies" page, then enable the proxy (or TUN mode) to get started.
+1. **下载**：前往 [Releases](https://github.com/roverlab/rover/releases) 获取 Windows / macOS 版本（Windows 提供安装包与免安装压缩包，macOS 提供 Apple Silicon 磁盘镜像）。
+2. **导入**：在「订阅」页粘贴订阅链接或导入本地配置，在「代理」页选择分组与节点。
+3. **连接**：在「策略」页应用内置模板，开启代理（或 TUN 模式）即可畅游网络。
 
-## 🛠️ Development & Build
+## 🛠️ 开发与构建
+
+本地环境准备、运行调试、测试与打包的完整说明见 **[开发文档](./DEVELOPMENT.md)**。
 
 ```bash
-npm install
-npm run dev        # Start development
-npm run pack:win   # Build Windows version
-````
+cd src
+go run .                    # 启动开发
+node scripts/pack.mjs windows_x64   # 构建 Windows 版本
+```
 
-## 🤝 Contributing
+## 🤝 参与贡献
 
-We warmly welcome your contributions!
+我们非常欢迎你的参与！
 
-* 🐛 Found a bug? Submit an [Issue](https://github.com/roverlab/rover/issues)
-* 💡 Have ideas? Start a [Discussion](https://github.com/roverlab/rover/discussions)
-* 🛠️ Before submitting a PR, please ensure your code style aligns with the existing architecture.
+- 🐛 发现 Bug？提交 [Issue](https://github.com/roverlab/rover/issues)
+- 💡 有好点子？发起 [Discussion](https://github.com/roverlab/rover/discussions)
+- 🛠️ 提交 PR 前，请确保代码风格与现有架构保持一致。
 
-**Special Thanks**: [Sing-Box](https://github.com/SagerNet/sing-box) | [Electron](https://www.electronjs.org/) | [React](https://react.dev/) | [Tailwind CSS](https://tailwindcss.com/) | [Rspack](https://rspack.dev/)
+**特别鸣谢**：[Sing-Box](https://github.com/SagerNet/sing-box) | [NSGo](https://github.com/nsgo-dev/nsgo) | [Go](https://go.dev/)
 
 ---
 
 <div align="center">
-  <p>Built with ❤️ by <strong><a href="https://github.com/roverlab">RoverLab</a></strong></p>
-  <p><em>This project is for learning and communication purposes only. Please comply with local laws and regulations.</em></p>
+<p>由 <strong><a href="https://github.com/roverlab">RoverLab</a></strong> 用 ❤️ 构建</p>
 </div>
