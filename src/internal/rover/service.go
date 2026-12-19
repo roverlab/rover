@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -17,11 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/Microsoft/go-winio"
 )
-
-const servicePipe = `\\.\pipe\roverservice`
 
 type serviceClient struct{}
 
@@ -90,13 +85,6 @@ func serviceErrorDetail(result map[string]any) string {
 		}
 	}
 	return ""
-}
-
-func dialService(ctx context.Context) (net.Conn, error) {
-	if runtime.GOOS == "windows" {
-		return winio.DialPipeContext(ctx, servicePipe)
-	}
-	return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", "/var/run/roverservice.sock")
 }
 
 func serviceAvailable() bool {
