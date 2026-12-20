@@ -153,7 +153,7 @@ func windowsLauncherAction(action string) (map[string]any, error) {
 	hideCommandWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		detail := strings.TrimSpace(string(out))
+		detail := strings.TrimSpace(decodeWindowsOutput(out))
 		if detail == "" {
 			detail = err.Error()
 		}

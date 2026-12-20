@@ -2,6 +2,7 @@ package rover
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -888,15 +889,31 @@ func appImportLocalProfile(path string) error {
 	return nil
 }
 
+// decodeDialogPath decodes the path returned by a Windows file dialog. The
+// dialog writes it as UTF-8 base64 because PowerShell encodes redirected
+// stdout with the console code page, which garbles Chinese paths. The raw
+// fallback keeps plain output readable.
+func decodeDialogPath(out []byte) string {
+	text := strings.TrimSpace(string(out))
+	if text == "" {
+		return ""
+	}
+	decoded, err := base64.StdEncoding.DecodeString(text)
+	if err != nil {
+		return text
+	}
+	return strings.TrimSpace(strings.TrimPrefix(string(decoded), "\ufeff"))
+}
+
 // chooseFile opens the platform's native file picker for operations that need
 // a real filesystem path. TSX calls it through the ctx-leading async binding so
 // the modal picker runs on its own goroutine and never freezes the UI thread.
 func chooseFile(mode string) (string, error) {
 	switch runtime.GOOS {
 	case "windows":
-		command := "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Rover 配置 (*.json;*.yaml;*.yml;*.zip)|*.json;*.yaml;*.yml;*.zip|所有文件 (*.*)|*.*'; $d.Multiselect=$false; if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($d.FileName)}"
+		command := "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Filter='Rover 配置 (*.json;*.yaml;*.yml;*.zip)|*.json;*.yaml;*.yml;*.zip|所有文件 (*.*)|*.*'; $d.Multiselect=$false; if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($d.FileName)))}"
 		if mode == "save" {
-			command = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.SaveFileDialog; $d.Filter='Rover 配置 (*.json;*.zip)|*.json;*.zip|所有文件 (*.*)|*.*'; if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($d.FileName)}"
+			command = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.SaveFileDialog; $d.Filter='Rover 配置 (*.json;*.zip)|*.json;*.zip|所有文件 (*.*)|*.*'; if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($d.FileName)))}"
 		}
 		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command", command)
 		hideCommandWindow(cmd)
@@ -904,7 +921,7 @@ func chooseFile(mode string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("打开系统文件选择器失败：%w", err)
 		}
-		path := strings.TrimSpace(string(out))
+		path := decodeDialogPath(out)
 		if path == "" {
 			return "", errors.New("已取消文件选择")
 		}
@@ -940,9 +957,9 @@ func chooseBackupFile(save bool) (string, error) {
 	case "windows":
 		var command string
 		if save {
-			command = fmt.Sprintf("$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.SaveFileDialog; $d.Title='导出 Rover 配置'; $d.Filter='Rover 配置备份 (*.zip)|*.zip'; $d.DefaultExt='zip'; $d.AddExtension=$true; $d.FileName='%s'; if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($d.FileName)}", defaultName)
+			command = fmt.Sprintf("$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.SaveFileDialog; $d.Title='导出 Rover 配置'; $d.Filter='Rover 配置备份 (*.zip)|*.zip'; $d.DefaultExt='zip'; $d.AddExtension=$true; $d.FileName='%s'; if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($d.FileName)))}", defaultName)
 		} else {
-			command = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='导入 Rover 配置'; $d.Filter='Rover 配置备份 (*.zip)|*.zip'; $d.Multiselect=$false; if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($d.FileName)}"
+			command = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='导入 Rover 配置'; $d.Filter='Rover 配置备份 (*.zip)|*.zip'; $d.Multiselect=$false; if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($d.FileName)))}"
 		}
 		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command", command)
 		hideCommandWindow(cmd)
@@ -950,7 +967,7 @@ func chooseBackupFile(save bool) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("打开系统文件选择器失败：%w", err)
 		}
-		return strings.TrimSpace(string(out)), nil
+		return decodeDialogPath(out), nil
 	case "darwin":
 		var script string
 		if save {

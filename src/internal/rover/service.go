@@ -323,21 +323,34 @@ func uninstallService(binary string) error {
 	return runCommand(binary, "uninstall")
 }
 
+// powerShellUTF8Prefix makes PowerShell emit redirected output as UTF-8
+// instead of the console code page, so Go reads non-ASCII (Chinese) text back
+// without mojibake. Failure to set it (e.g. no attached console) is harmless.
+const powerShellUTF8Prefix = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; "
+
+// writePowerShellScript writes a .ps1 file that Windows PowerShell 5.1 parses
+// as UTF-8. PowerShell 5.1 treats BOM-less scripts as the system ANSI code
+// page, which corrupts Chinese paths embedded in the script.
+func writePowerShellScript(path, script string) error {
+	body := append([]byte("\xef\xbb\xbf"), []byte(powerShellUTF8Prefix+script)...)
+	return os.WriteFile(path, body, 0600)
+}
+
 // runElevatedScript matches Tauri roverservice::run_elevated: write a temp
 // script, then ask PowerShell to launch it elevated and wait.
 func runElevatedScript(script, kind string) error {
 	tempDir := os.TempDir()
 	scriptPath := filepath.Join(tempDir, fmt.Sprintf("rover-%s-%d.ps1", kind, os.Getpid()))
-	if err := os.WriteFile(scriptPath, []byte(script), 0600); err != nil {
+	if err := writePowerShellScript(scriptPath, script); err != nil {
 		return errors.New("Failed to write temp script")
 	}
 	defer os.Remove(scriptPath)
-	elevate := fmt.Sprintf(`Start-Process powershell -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File "%s"' -Verb RunAs -Wait`, scriptPath)
+	elevate := fmt.Sprintf(`%sStart-Process powershell -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File "%s"' -Verb RunAs -Wait`, powerShellUTF8Prefix, scriptPath)
 	cmd := exec.Command("powershell", "-NoProfile", "-Command", elevate)
 	hideCommandWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		detail := strings.TrimSpace(string(out))
+		detail := strings.TrimSpace(decodeWindowsOutput(out))
 		if detail == "" {
 			detail = err.Error()
 		}
@@ -361,16 +374,16 @@ func runCommand(binary string, args ...string) error {
 	hideCommandWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("%s: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("%s: %s", err, strings.TrimSpace(decodeWindowsOutput(out)))
 	}
 	return nil
 }
 func runElevatedPowerShell(script string) error {
-	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", powerShellUTF8Prefix+script)
 	hideCommandWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("提权操作失败：%s %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("提权操作失败：%s %s", err, strings.TrimSpace(decodeWindowsOutput(out)))
 	}
 	return nil
 }
