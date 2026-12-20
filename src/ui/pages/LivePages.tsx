@@ -368,7 +368,7 @@ export function ProxiesPage(props: { items: () => Array<Record<string, any>>; on
                       onPress={() => sortBy.set(id)}
                       class={`h-[26px] flex-row items-center rounded-[6px] px-[9px] ${sortBy() === id ? "bg-white shadow-[0_1px_2px_rgba(16,24,40,0.08)] dark:bg-[rgba(63,95,240,0.26)]" : ""}`}
                     >
-                      <Text class={`text-[11px] font-semibold ${sortBy() === id ? (dark ? "text-[#aec1ff]" : "text-[#3450d4]") : "text-[#4f5a6d] dark:text-[#8d99ab]"}`}>{label}</Text>
+                      <Text class={`text-[11px] font-semibold ${sortBy() === id ? "text-[#3450d4] dark:text-[#aec1ff]" : "text-[#4f5a6d] dark:text-[#8d99ab]"}`}>{label}</Text>
                     </View>
                   ))}
                 </View>
@@ -450,7 +450,7 @@ export function ProxiesPage(props: { items: () => Array<Record<string, any>>; on
                           style={{ borderRadius: 11, paddingTop: card ? 12 : 9, paddingBottom: card ? 12 : 9, paddingLeft: 14, paddingRight: 10, minHeight: card ? 64 : 50 }}
                           onPress={() => { void choose(group, node); }}
                         >
-                          {selected ? <View style={{ position: "absolute", left: 0, top: "50%", marginTop: -12, width: 3.5, height: 24, borderTopRightRadius: 999, borderBottomRightRadius: 999, backgroundColor: dark ? "#5c9aff" : "#146dff" }} /> : null}
+                          {selected ? <View class="bg-[#146dff] dark:bg-[#5c9aff]" style={{ position: "absolute", left: 0, top: "50%", marginTop: -12, width: 3.5, height: 24, borderTopRightRadius: 999, borderBottomRightRadius: 999 }} /> : null}
                           <View class="flex-row items-center justify-between gap-2">
                             <View class="flex-1 gap-1" style={{ minWidth: 0 }}>
                               <View
@@ -459,7 +459,7 @@ export function ProxiesPage(props: { items: () => Array<Record<string, any>>; on
                                 tooltip={<Text class="text-[11px]">{node}</Text>}
                               >
                                 <Text
-                                  class={`flex-1 text-[13px] font-semibold ${selected ? (dark ? "text-[#aec1ff]" : "text-[#3450d4]") : "text-[#161b24] dark:text-[#e8ecf3]"}`}
+                                  class={`flex-1 text-[13px] font-semibold ${selected ? "text-[#3450d4] dark:text-[#aec1ff]" : "text-[#161b24] dark:text-[#e8ecf3]"}`}
                                   style={{ minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis" }}
                                 >
                                   {node}
@@ -751,12 +751,11 @@ export function LogsPage(props: { items: () => Array<Record<string, any>> }) {
   });
   const searchingText = () => !paused() && query().trim() !== "" && searching();
   const count = () => rows().length;
-  const dark = isDark();
   const levelClass = (level: string) => {
-    if (level.startsWith("err") || level.startsWith("fatal")) return dark ? "border-[rgba(224,65,65,0.3)] bg-[rgba(224,65,65,0.14)] text-[#f09d9d]" : "border-[rgba(224,65,65,0.2)] bg-[rgba(224,65,65,0.10)] text-[#d03434]";
-    if (level.startsWith("warn")) return dark ? "border-[rgba(217,165,22,0.3)] bg-[rgba(217,165,22,0.14)] text-[#e6c15e]" : "border-[rgba(217,165,22,0.2)] bg-[rgba(217,165,22,0.12)] text-[#a85a12]";
-    if (level.startsWith("debug")) return dark ? "border-[rgba(141,153,171,0.2)] bg-[rgba(141,153,171,0.10)] text-[#b9c3d2]" : "border-[rgba(111,122,140,0.2)] bg-[rgba(111,122,140,0.10)] text-[#64748b]";
-    return dark ? "border-[rgba(140,165,255,0.3)] bg-[rgba(63,95,240,0.16)] text-[#aec1ff]" : "border-[rgba(63,95,240,0.18)] bg-[rgba(63,95,240,0.10)] text-[#3f5ff0]";
+    if (level.startsWith("err") || level.startsWith("fatal")) return "border-[rgba(224,65,65,0.2)] bg-[rgba(224,65,65,0.10)] text-[#d03434] dark:border-[rgba(224,65,65,0.3)] dark:bg-[rgba(224,65,65,0.14)] dark:text-[#f09d9d]";
+    if (level.startsWith("warn")) return "border-[rgba(217,165,22,0.2)] bg-[rgba(217,165,22,0.12)] text-[#a85a12] dark:border-[rgba(217,165,22,0.3)] dark:bg-[rgba(217,165,22,0.14)] dark:text-[#e6c15e]";
+    if (level.startsWith("debug")) return "border-[rgba(111,122,140,0.2)] bg-[rgba(111,122,140,0.10)] text-[#64748b] dark:border-[rgba(141,153,171,0.2)] dark:bg-[rgba(141,153,171,0.10)] dark:text-[#b9c3d2]";
+    return "border-[rgba(63,95,240,0.18)] bg-[rgba(63,95,240,0.10)] text-[#3f5ff0] dark:border-[rgba(140,165,255,0.3)] dark:bg-[rgba(63,95,240,0.16)] dark:text-[#aec1ff]";
   };
   return (
     <View class={PAGE_BG}>
@@ -1324,7 +1323,7 @@ export function ConnectionsPage(props: { items: () => Array<Record<string, any>>
                         onPress={() => ruleSelected.set(index)}
                         class={`flex-row items-center gap-2 rounded-[8px] border px-3 py-2 ${selected ? "border-[rgba(63,95,240,0.45)] bg-[rgba(63,95,240,0.08)]" : "border-[#e2e5ec] bg-white dark:border-[rgba(255,255,255,0.08)] dark:bg-[rgba(255,255,255,0.03)]"}`}
                       >
-                        <View class={`size-4 flex-row items-center justify-center rounded-full border ${selected ? "border-[#3f5ff0] bg-[#3f5ff0]" : "border-[#b9c2d2]"}`}>
+                        <View class={`size-4 flex-row items-center justify-center rounded-full border ${selected ? "border-[#3f5ff0] bg-[#3f5ff0]" : "border-[#b9c2d2] dark:border-[#3a4558]"}`}>
                           {selected ? <Icon name="check" size={9} color="#ffffff" /> : null}
                         </View>
                         <Chip text={rule.label} tone={selected ? "accent" : "neutral"} />

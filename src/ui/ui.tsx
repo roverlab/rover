@@ -100,14 +100,14 @@ export function Btn(props: {
   const variant = props.variant ?? "secondary";
   const tone =
     variant === "primary"
-      ? "border border-[#3f5ff0] bg-[#3f5ff0] hover:bg-[#3552db] active:bg-[#2f49c7] shadow-[0_1px_2px_rgba(16,24,40,0.08)] dark:border-[#4a68f5] dark:bg-[#4a68f5] dark:hover:bg-[#5a76f7]"
+      ? "border border-[#3f5ff0] bg-[#3f5ff0] hover:bg-[#3552db] active:bg-[#2f49c7] shadow-[0_1px_2px_rgba(16,24,40,0.08)] dark:border-[#4a68f5] dark:bg-[#4a68f5] dark:hover:bg-[#5a76f7] dark:active:bg-[#3f5cf0]"
       : variant === "danger"
-        ? "border border-[#cb373f] bg-[#d6454c] hover:bg-[#c43a41] active:bg-[#b3343b] shadow-[0_1px_2px_rgba(16,24,40,0.08)] dark:border-[#b8454c] dark:bg-[#b8454c] dark:hover:bg-[#c6535a]"
+        ? "border border-[#cb373f] bg-[#d6454c] hover:bg-[#c43a41] active:bg-[#b3343b] shadow-[0_1px_2px_rgba(16,24,40,0.08)] dark:border-[#b8454c] dark:bg-[#b8454c] dark:hover:bg-[#c6535a] dark:active:bg-[#a33c43]"
         : variant === "ghost"
-          ? "border border-transparent bg-transparent hover:bg-[#eef0f4] active:bg-[#e7e9ee] dark:hover:bg-[rgba(255,255,255,0.06)]"
+          ? "border border-transparent bg-transparent hover:bg-[#eef0f4] active:bg-[#e7e9ee] dark:hover:bg-[rgba(255,255,255,0.06)] dark:active:bg-[rgba(255,255,255,0.1)]"
           : variant === "soft"
             ? "border border-[#d6ddfa] bg-[#eef1fc] hover:bg-[#e4e9fb] dark:border-[#31406b] dark:bg-[#1c2744] dark:hover:bg-[#223055]"
-            : "border border-[#d7dbe4] bg-white shadow-[0_1px_2px_rgba(16,24,40,0.04)] hover:border-[#c3cad6] hover:bg-[#f6f7f9] active:bg-[#f0f1f4] dark:border-[#2c3443] dark:bg-[#1a202b] dark:hover:border-[#3a4558] dark:hover:bg-[#202734]";
+            : "border border-[#d7dbe4] bg-white shadow-[0_1px_2px_rgba(16,24,40,0.04)] hover:border-[#c3cad6] hover:bg-[#f6f7f9] active:bg-[#f0f1f4] dark:border-[#2c3443] dark:bg-[#1a202b] dark:hover:border-[#3a4558] dark:hover:bg-[#202734] dark:active:bg-[#151a24]";
   const textColor =
     variant === "primary" || variant === "danger"
       ? "text-white"
@@ -217,7 +217,7 @@ export function SearchInput(props: { testID: string; value: string; set: (value:
           style={{ position: "absolute", right: 4, top: Math.floor((height - 22) / 2), zIndex: 1, width: 22, height: 22, alignItems: "center", justifyContent: "center" }}
           class="rounded-[6px] hover:bg-[#f1f2f5] dark:hover:bg-[rgba(255,255,255,0.08)]"
         >
-          <Icon name="x" size={12} color="#7f8a9c" />
+          <Icon name="x" size={12} color={isDark() ? "#8b97ab" : "#7f8a9c"} />
         </View>
       ) : null}
     </View>
@@ -449,7 +449,7 @@ export function SelectField(props: {
           onPress={() => open.set(!open())}
           class={`min-h-[34px] flex-row items-center justify-between gap-2 rounded-[7px] border border-[#d7dbe4] bg-white px-2.5 hover:border-[#c3cad6] dark:border-[#2c3443] dark:bg-[#11151b] dark:hover:border-[#3a4558] ${props.compact ? "py-1.5" : "py-2"}`}
         >
-          <Text class={`flex-1 text-[12px] ${current() ? "text-[#161b24] dark:text-[#e8ecf3]" : "text-[#8b96a8]"}`} style={{ numberOfLines: 1 }}>
+          <Text class={`flex-1 text-[12px] ${current() ? "text-[#161b24] dark:text-[#e8ecf3]" : "text-[#8b96a8] dark:text-[#7c889c]"}`} style={{ numberOfLines: 1 }}>
             {current()?.label ?? props.placeholder ?? "请选择"}
           </Text>
           <Icon name={open() ? "chevron-up" : "chevron-down"} size={13} color={mutedIcon()} />
@@ -469,7 +469,7 @@ export function SelectField(props: {
             <Scroll class="max-h-[200px]">
               <View>
                 {props.options.length === 0 ? (
-                  <Text class="px-2 py-2 text-[12px] text-[#8b96a8]">暂无可选项</Text>
+                  <Text class="px-2 py-2 text-[12px] text-[#8b96a8] dark:text-[#7c889c]">暂无可选项</Text>
                 ) : null}
                 {props.options.map((option) => (
                   <View
@@ -521,17 +521,17 @@ export function MultiLineServerField(props: {
     <View class="gap-1.5">
       <View class="flex-row items-center gap-1.5">
         <Text class="text-[12px] font-medium text-[#374254] dark:text-[#b9c3d2]">{props.label}</Text>
-        {props.required ? <Text class="text-[12px] text-[#d03434]">*</Text> : null}
+        {props.required ? <Text class="text-[12px] text-[#d03434] dark:text-[#f09d9d]">*</Text> : null}
         <Text class="text-[10px] text-[#768193] dark:text-[#8d99ab]">({entries().length})</Text>
       </View>
       {entries().length > 0 ? (
         <View class="overflow-hidden rounded-[8px] border border-[#dfe3ea] dark:border-[rgba(255,255,255,0.08)]">
           {entries().map((entry, index) => (
             <View class="flex-row items-center gap-2 border-b border-[#eef0f4] px-2.5 py-1.5 dark:border-[rgba(255,255,255,0.06)]">
-              <Text class="w-4 text-[10px] text-[#768193]">{index + 1}</Text>
+              <Text class="w-4 text-[10px] text-[#768193] dark:text-[#8d99ab]">{index + 1}</Text>
               <Text class="flex-1 font-mono text-[11px] text-[#161b24] dark:text-[#e8ecf3]">{entry}</Text>
-              <View testID={`${props.testID}-remove-${index}`} role="button" accessibilityLabel="删除地址" onPress={() => remove(index)} class="size-5 flex-row items-center justify-center rounded-[5px] hover:bg-[rgba(224,65,65,0.08)]">
-                <Icon name="x" size={12} color="#e04141" />
+              <View testID={`${props.testID}-remove-${index}`} role="button" accessibilityLabel="删除地址" onPress={() => remove(index)} class="size-5 flex-row items-center justify-center rounded-[5px] hover:bg-[rgba(224,65,65,0.08)] dark:hover:bg-[rgba(224,65,65,0.16)]">
+                <Icon name="x" size={12} color={isDark() ? "#f09d9d" : "#e04141"} />
               </View>
             </View>
           ))}
@@ -661,7 +661,7 @@ export function RuleSetPickerModal(props: {
                       {on ? <Icon name="check" size={9} color="#ffffff" /> : null}
                     </View>
                     <Text class={`text-[12px] ${on ? "font-medium text-[#161b24] dark:text-[#e8ecf3]" : "text-[#2c3648] dark:text-[#d5dbe6]"}`}>{String(item.name ?? id)}</Text>
-                    {item.enabled === false ? <Text class="text-[10px] text-[#8b96a8]">已禁用</Text> : null}
+                    {item.enabled === false ? <Text class="text-[10px] text-[#8b96a8] dark:text-[#7c889c]">已禁用</Text> : null}
                   </View>
                 );
               })}
@@ -685,7 +685,7 @@ export function AlertDialog(props: { testID?: string; title?: string; message: s
       footer={<Btn testID={`${testID}-ok`} text={props.confirmText ?? "确定"} variant="primary" onPress={props.onClose} />}
     >
       <View class="flex-row items-start gap-2.5">
-        <View class="mt-[1px]"><Icon name="circle-alert" size={17} color="#d03434" /></View>
+        <View class="mt-[1px]"><Icon name="circle-alert" size={17} color={isDark() ? "#f09d9d" : "#d03434"} /></View>
         <Text class="flex-1 text-[12.5px] leading-relaxed text-[#3d4759] dark:text-[#b9c3d2]">{props.message}</Text>
       </View>
     </Modal>

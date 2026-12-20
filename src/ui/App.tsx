@@ -76,7 +76,7 @@ function NavItem(props: { item: { id: Page; label: string; icon: string }; activ
       style={{ height: 44, paddingLeft: 8, paddingRight: 10, borderRadius: 7 }}
     >
       {props.active ? (
-        <View style={{ position: "absolute", left: 0, top: 13, width: 2.5, height: 18, borderTopRightRadius: 99, borderBottomRightRadius: 99, backgroundColor: isDark() ? "#8ea8ff" : "#3f5ff0" }} />
+        <View class="bg-[#3f5ff0] dark:bg-[#8ea8ff]" style={{ position: "absolute", left: 0, top: 13, width: 2.5, height: 18, borderTopRightRadius: 99, borderBottomRightRadius: 99 }} />
       ) : null}
       <View class={`size-[24px] flex-row items-center justify-center rounded-[6px] ${props.active ? "bg-white dark:bg-[#2a3448]" : ""}`}>
         <Icon name={props.item.icon} size={16} color={props.active ? (isDark() ? "#aec1ff" : "#3450d4") : mutedIcon()} />
@@ -89,10 +89,9 @@ function NavItem(props: { item: { id: Page; label: string; icon: string }; activ
 function Sidebar(props: { page: () => Page; onSelect: (page: Page) => void; running: () => boolean }) {
   return (
     <View
-      class="shrink-0 flex-col border-r border-[#dfe2e8] dark:border-[#1f2530]"
+      class="shrink-0 flex-col border-r border-[#dfe2e8] bg-[#eceef2] dark:border-[#1f2530] dark:bg-[#10141b]"
       style={{
         width: 228, height: "100%", paddingTop: 56, paddingLeft: 10, paddingRight: 10, paddingBottom: 10,
-        backgroundColor: isDark() ? "#10141b" : "#eceef2",
       }}
     >
       <View class="flex-row items-center gap-2.5" style={{ paddingLeft: 8, paddingRight: 8, paddingTop: 0, paddingBottom: 16 }}>
@@ -643,7 +642,7 @@ function DashboardPage(props: { data: () => ViewData; onRefresh: () => void }) {
         <View class="gap-3.5 px-7 pb-7">
           {props.data().runtimeError ? (
             <View class="flex-row items-center gap-2 rounded-[9px] border border-[rgba(224,65,65,0.24)] bg-[rgba(224,65,65,0.06)] px-3.5 py-2.5 dark:border-[rgba(224,65,65,0.28)] dark:bg-[rgba(224,65,65,0.10)]">
-              <Icon name="circle-alert" size={15} color="#d03434" />
+              <Icon name="circle-alert" size={15} color={isDark() ? "#f09d9d" : "#d03434"} />
               <Text class="flex-1 text-[12px] text-[#b03030] dark:text-[#f09d9d]">{props.data().runtimeError}</Text>
             </View>
           ) : null}
@@ -1000,7 +999,7 @@ function SettingsPage(props: { data: () => ViewData; onSaved: () => void }) {
                 style={{ height: 36, borderRadius: 7 }}
               >
                 <Icon name={icon} size={15} color={active ? (dark ? "#aec1ff" : "#3450d4") : mutedIcon()} />
-                <Text class={`text-[14px] font-medium ${active ? (dark ? "text-[#e8ecf3]" : "text-[#161b24]") : "text-[#4f5a6d] dark:text-[#9aa6b8]"}`}>{label}</Text>
+                <Text class={`text-[14px] font-medium ${active ? "text-[#161b24] dark:text-[#e8ecf3]" : "text-[#4f5a6d] dark:text-[#9aa6b8]"}`}>{label}</Text>
               </View>
             );
           })}
@@ -1069,7 +1068,7 @@ function SettingsPage(props: { data: () => ViewData; onSaved: () => void }) {
                         class={`border px-2.5 py-1 ${theme() === id ? "border-[#e1e4ea] bg-white dark:border-[#333d50] dark:bg-[#232b3a]" : "border-transparent"}`}
                         style={{ borderRadius: 6 }}
                       >
-                        <Text class={`text-[11px] font-medium ${theme() === id ? (dark ? "text-[#e8ecf3]" : "text-[#161b24]") : "text-[#4f5a6d] dark:text-[#9aa6b8]"}`}>{label}</Text>
+                        <Text class={`text-[11px] font-medium ${theme() === id ? "text-[#161b24] dark:text-[#e8ecf3]" : "text-[#4f5a6d] dark:text-[#9aa6b8]"}`}>{label}</Text>
                       </View>
                     ))}
                   </View>
@@ -1273,7 +1272,7 @@ function SettingsPage(props: { data: () => ViewData; onSaved: () => void }) {
           footer={<Btn testID="settings-import-success-ok" text="确定" variant="primary" onPress={() => importDone.set(false)} />}
         >
           <View class="flex-row items-start gap-2.5">
-            <View class="mt-[1px]"><Icon name="circle-check" size={17} color="#128a4e" /></View>
+            <View class="mt-[1px]"><Icon name="circle-check" size={17} color={isDark() ? "#45cfa6" : "#128a4e"} /></View>
             <Text class="flex-1 text-[12.5px] leading-relaxed text-[#3d4759] dark:text-[#b9c3d2]">配置已导入成功。点击确定刷新页面以应用新配置。</Text>
           </View>
         </Modal>

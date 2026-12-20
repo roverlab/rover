@@ -602,7 +602,7 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
                           </View>
                           <View class="my-1 h-px bg-[#eef0f4] dark:bg-[rgba(255,255,255,0.08)]" />
                           <View testID={`delete-${String(item.id ?? index)}`} role="button" onPress={() => { menuOpen.set(""); deleteTarget.set(item); }} class="flex-row items-center gap-2 px-3 py-2 hover:bg-red-50 dark:hover:bg-red-950">
-                            <Icon name="trash" size={13} color="#e04141" />
+                            <Icon name="trash" size={13} color={isDark() ? "#f09d9d" : "#e04141"} />
                             <Text class="text-[12px] text-[#d03434] dark:text-[#f09d9d]">删除</Text>
                           </View>
                         </Overlay>
@@ -610,13 +610,13 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
 
                       <View class="flex-1 gap-2.5" style={{ minHeight: 64, paddingTop: 2 }}>
                         <View class="flex-row flex-wrap items-center gap-1.5">
-                          <View testID={`profile-nodes-${index}-chip`} role="button" onPress={() => { void openNodes(item); }} class="flex-row items-center gap-1 rounded-[8px] border border-[#e2e5ec] bg-[#f7f8fa] px-2" style={{ height: 24 }}>
+                          <View testID={`profile-nodes-${index}-chip`} role="button" onPress={() => { void openNodes(item); }} class="flex-row items-center gap-1 rounded-[8px] border border-[#e2e5ec] bg-[#f7f8fa] px-2 dark:border-[rgba(255,255,255,0.08)] dark:bg-[rgba(255,255,255,0.04)]" style={{ height: 24 }}>
                             <Icon name="activity" size={11} color={mutedIcon()} />
                             <Text class="font-mono text-[10.5px] font-bold text-[#161b24] dark:text-[#e8ecf3]">{count}</Text>
                             <Text class="text-[10.5px] text-[#646f82] dark:text-[#8d99ab]">节点</Text>
                           </View>
                           {remote && item.updateInterval ? (
-                            <View class="flex-row items-center gap-1 rounded-[8px] border border-[#e2e5ec] bg-[#f7f8fa] px-2" style={{ height: 24 }}>
+                            <View class="flex-row items-center gap-1 rounded-[8px] border border-[#e2e5ec] bg-[#f7f8fa] px-2 dark:border-[rgba(255,255,255,0.08)] dark:bg-[rgba(255,255,255,0.04)]" style={{ height: 24 }}>
                               <Icon name="clock" size={11} color={mutedIcon()} />
                               <Text class="text-[10.5px] text-[#646f82] dark:text-[#8d99ab]">{formatInterval(item.updateInterval)}</Text>
                             </View>
@@ -863,7 +863,7 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
                     const delay = nodesLatencies()[profileNodeKey(node)];
                     const state = nodesStates()[profileNodeKey(node)];
                     const timeout = delay === "超时";
-                    const delayTone = delay === undefined ? "" : timeout ? "text-[#d03434]" : parseInt(delay, 10) < 200 ? "text-[#128a4e]" : parseInt(delay, 10) < 500 ? "text-[#a85a12]" : "text-[#d03434]";
+                    const delayTone = delay === undefined ? "" : timeout ? "text-[#d03434] dark:text-[#f09d9d]" : parseInt(delay, 10) < 200 ? "text-[#128a4e] dark:text-[#45cfa6]" : parseInt(delay, 10) < 500 ? "text-[#a85a12] dark:text-[#e6c15e]" : "text-[#d03434] dark:text-[#f09d9d]";
                     return (
                       <View class="flex-row items-center gap-1.5 rounded-[8px] border border-[#d9dde5] bg-white px-3 py-2 dark:border-[rgba(255,255,255,0.08)] dark:bg-[rgba(255,255,255,0.03)]">
                         <Text class="text-[12px] text-[#161b24] dark:text-[#e8ecf3]">{profileNodeLabel(node, String(nodesDialog()?.name ?? ""))}</Text>
@@ -875,7 +875,7 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
                         ) : delay !== undefined ? (
                           <Text class={`font-mono text-[10px] font-semibold ${delayTone}`}>{delay}</Text>
                         ) : nodeIsTimeout(node) ? (
-                          <Text class="font-mono text-[10px] font-semibold text-[#d03434]">超时</Text>
+                          <Text class="font-mono text-[10px] font-semibold text-[#d03434] dark:text-[#f09d9d]">超时</Text>
                         ) : null}
                       </View>
                     );
@@ -1435,8 +1435,8 @@ export function DnsPage(props: { items: Array<Record<string, any>>; servers: Arr
                     const count = value === "all" ? counts().all : value === "enabled" ? counts().enabled : counts().disabled;
                     return (
                       <View testID={`dns-filter-${value}`} role="tab" onPress={() => filter.set(value)} class={`h-[26px] flex-row items-center gap-[5px] rounded-[8px] px-[9px] ${on ? "bg-white dark:bg-[rgba(63,95,240,0.26)]" : ""}`}>
-                        <Text class={`text-[11px] font-semibold ${on ? (dark ? "text-[#aec1ff]" : "text-[#3450d4]") : "text-[#4f5a6d] dark:text-[#8d99ab]"}`}>{label}</Text>
-                        <Text class={`text-[10px] font-bold ${on ? (dark ? "text-[#aec1ff]" : "text-[#3450d4]") : "text-[#768193] dark:text-[#8d99ab]"}`}>{count}</Text>
+                        <Text class={`text-[11px] font-semibold ${on ? "text-[#3450d4] dark:text-[#aec1ff]" : "text-[#4f5a6d] dark:text-[#8d99ab]"}`}>{label}</Text>
+                        <Text class={`text-[10px] font-bold ${on ? "text-[#3450d4] dark:text-[#aec1ff]" : "text-[#768193] dark:text-[#8d99ab]"}`}>{count}</Text>
                       </View>
                     );
                   })}
@@ -1550,7 +1550,7 @@ export function DnsPage(props: { items: Array<Record<string, any>>; servers: Arr
                                 <Text class="text-[12px] text-[#374254] dark:text-[#b9c3d2]">查看详情</Text>
                               </View>
                               <View testID={`dns-delete-${index}`} role="button" onPress={() => { menuOpen.set(""); deleteTarget.set(item); }} class="flex-row items-center gap-2 px-3 py-2 hover:bg-red-50 dark:hover:bg-red-950">
-                                <Icon name="trash" size={13} color="#e04141" />
+                                <Icon name="trash" size={13} color={isDark() ? "#f09d9d" : "#e04141"} />
                                 <Text class="text-[12px] text-[#d03434] dark:text-[#f09d9d]">删除</Text>
                               </View>
                             </Overlay>
@@ -2066,7 +2066,7 @@ function DnsServerForm(props: {
             </If>
             <If when={isDomainAddr()}>
               <View class="gap-1.5">
-                <Text class="text-[12px] font-medium text-[#374254] dark:text-[#b9c3d2]">域名解析 <Text class="text-[#d03434]">*</Text></Text>
+                <Text class="text-[12px] font-medium text-[#374254] dark:text-[#b9c3d2]">域名解析 <Text class="text-[#d03434] dark:text-[#f09d9d]">*</Text></Text>
                 <SelectField testID="dns-server-domain-resolver" value={domainResolver()} options={domainResolverOptions()} onChange={domainResolver.set} placeholder="请选择 DNS 服务器" />
                 <Text class="text-[11px] leading-relaxed text-[#768193] dark:text-[#8d99ab]">服务器地址为域名时必须指定，用于解析服务器的域名</Text>
               </View>
@@ -2257,7 +2257,6 @@ function DnsServersDialog(props: { servers: Array<Record<string, any>>; onClose:
     persist(next);
   };
   const gridColumns = "48px 34px 46px minmax(110px, 1.3fr) 64px minmax(100px, 1fr) 72px 64px";
-  const dark = isDark();
   const filters: Array<[string, string]> = [
     ["all", "全部"],
     ["enabled", "已启用"],
@@ -2294,8 +2293,8 @@ function DnsServersDialog(props: { servers: Array<Record<string, any>>; onClose:
                   const count = value === "all" ? counts().all : value === "enabled" ? counts().enabled : counts().disabled;
                   return (
                     <View testID={`dns-servers-filter-${value}`} role="tab" onPress={() => statusFilter.set(value)} class={`h-[26px] flex-row items-center gap-[5px] rounded-[8px] px-[9px] ${on ? "bg-white dark:bg-[rgba(63,95,240,0.26)]" : ""}`}>
-                      <Text class={`text-[11px] font-semibold ${on ? (dark ? "text-[#aec1ff]" : "text-[#3450d4]") : "text-[#4f5a6d] dark:text-[#8d99ab]"}`}>{label}</Text>
-                      <Text class={`text-[10px] font-bold ${on ? (dark ? "text-[#aec1ff]" : "text-[#3450d4]") : "text-[#768193] dark:text-[#8d99ab]"}`}>{count}</Text>
+                      <Text class={`text-[11px] font-semibold ${on ? "text-[#3450d4] dark:text-[#aec1ff]" : "text-[#4f5a6d] dark:text-[#8d99ab]"}`}>{label}</Text>
+                      <Text class={`text-[10px] font-bold ${on ? "text-[#3450d4] dark:text-[#aec1ff]" : "text-[#768193] dark:text-[#8d99ab]"}`}>{count}</Text>
                     </View>
                   );
                 })}
@@ -2304,7 +2303,7 @@ function DnsServersDialog(props: { servers: Array<Record<string, any>>; onClose:
             <View class="flex-row items-center gap-2">
               {saved() !== "" ? (
                 <View testID="dns-servers-saved" class="flex-row items-center gap-1">
-                  <Icon name="check" size={13} color="#128a4e" />
+                  <Icon name="check" size={13} color={isDark() ? "#45cfa6" : "#128a4e"} />
                   <Text class="text-[11px] text-[#128a4e] dark:text-[#45cfa6]">{saved()}</Text>
                 </View>
               ) : null}
@@ -2393,7 +2392,7 @@ function DnsServersDialog(props: { servers: Array<Record<string, any>>; onClose:
                           <Icon name="pencil" size={13} color={mutedIcon()} />
                         </View>
                         <View testID={`delete-${String(server.id ?? index)}`} role="button" accessibilityLabel="删除" onPress={() => { void tryDelete(server); }} class="size-7 flex-row items-center justify-center rounded-[6px]">
-                          <Icon name="trash" size={13} color="#e04141" />
+                          <Icon name="trash" size={13} color={isDark() ? "#f09d9d" : "#e04141"} />
                         </View>
                       </View>
                     </View>
@@ -2699,7 +2698,6 @@ export function ProvidersPage(props: { items: Array<Record<string, any>> }) {
     orderMenuOpen.set(id);
   };
   const gridColumns = "28px 36px 56px minmax(140px, 1.6fr) 64px minmax(100px, 0.8fr) 64px";
-  const dark = isDark();
   const filters: Array<[string, string]> = [
     ["all", "全部"],
     ["enabled", "已启用"],
@@ -2739,8 +2737,8 @@ export function ProvidersPage(props: { items: Array<Record<string, any>> }) {
                   const count = value === "all" ? counts().all : value === "enabled" ? counts().enabled : counts().disabled;
                   return (
                     <View testID={`providers-filter-${value}`} role="tab" onPress={() => filter.set(value)} class={`h-[26px] flex-row items-center gap-[5px] rounded-[8px] px-[9px] ${on ? "bg-white dark:bg-[rgba(63,95,240,0.26)]" : ""}`}>
-                      <Text class={`text-[11px] font-semibold ${on ? (dark ? "text-[#aec1ff]" : "text-[#3450d4]") : "text-[#4f5a6d] dark:text-[#8d99ab]"}`}>{label}</Text>
-                      <Text class={`text-[10px] font-bold ${on ? (dark ? "text-[#aec1ff]" : "text-[#3450d4]") : "text-[#768193] dark:text-[#8d99ab]"}`}>{count}</Text>
+                      <Text class={`text-[11px] font-semibold ${on ? "text-[#3450d4] dark:text-[#aec1ff]" : "text-[#4f5a6d] dark:text-[#8d99ab]"}`}>{label}</Text>
+                      <Text class={`text-[10px] font-bold ${on ? "text-[#3450d4] dark:text-[#aec1ff]" : "text-[#768193] dark:text-[#8d99ab]"}`}>{count}</Text>
                     </View>
                   );
                 })}
@@ -2865,7 +2863,7 @@ export function ProvidersPage(props: { items: Array<Record<string, any>> }) {
                             </View>
                             <View class="my-1 h-px bg-[#eef0f4] dark:bg-[rgba(255,255,255,0.08)]" />
                             <View testID={`delete-${String(item.id ?? index)}`} role="button" onPress={() => { menuOpen.set(""); deleteTarget.set(item); }} class="flex-row items-center gap-2 px-3 py-2 hover:bg-red-50 dark:hover:bg-red-950">
-                              <Icon name="trash" size={13} color="#e04141" />
+                              <Icon name="trash" size={13} color={isDark() ? "#f09d9d" : "#e04141"} />
                               <Text class="text-[12px] text-[#d03434] dark:text-[#f09d9d]">删除</Text>
                             </View>
                           </Overlay>

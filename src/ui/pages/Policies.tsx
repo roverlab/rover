@@ -1,4 +1,4 @@
-import { Clipboard, colorScheme, computed, Overlay, PanResponder, Scroll, signal, View } from "nsgo";
+import { Clipboard, computed, Overlay, PanResponder, Scroll, signal, View } from "nsgo";
 import { Input } from "nsgo/base";
 import { Icon } from "nsgo/ui";
 import {
@@ -13,7 +13,7 @@ import {
   togglePolicy,
 } from "app/policies";
 import { ruleSetGroups as fetchRuleSetGroups } from "app/rover";
-import { Btn as UiBtn, ConfirmDialog as SharedConfirmDialog, Modal as SharedModal, PAGE_BG, PageHeader, RuleSetPickerModal, Text } from "../ui";
+import { Btn as UiBtn, ConfirmDialog as SharedConfirmDialog, Modal as SharedModal, PAGE_BG, PageHeader, RuleSetPickerModal, Text, accent, isDark } from "../ui";
 
 type RuleSetGroupData = { groupKey: string; displayName: string; items: Array<Record<string, any>> };
 
@@ -212,7 +212,7 @@ function VisualLeafEditor(props: {
                       class="rounded-[6px] px-2 py-1.5"
                     >
                       <Text class="text-[12px] text-[#161b24] dark:text-[#e8ecf3]">
-                        {entry[1]} <Text class="text-[10px] text-[#636e81]">{entry[0]}</Text>
+                        {entry[1]} <Text class="text-[10px] text-[#636e81] dark:text-[#8d99ab]">{entry[0]}</Text>
                       </Text>
                     </View>
                   ))}
@@ -229,10 +229,10 @@ function VisualLeafEditor(props: {
             props.onValueChange(props.path, next);
           }}
           placeholder="输入值，多个值用逗号分隔"
-          class="h-9 flex-1 rounded-[8px] border border-[#d9dde5] px-3 text-[12px] dark:border-[rgba(255,255,255,0.08)] dark:bg-[#10141a] dark:text-white"
+          class="h-9 flex-1 rounded-[8px] border border-[#d9dde5] px-3 text-[12px] dark:border-[rgba(255,255,255,0.08)] dark:bg-[#10141a] dark:text-white dark:placeholder:text-[#5f6a7d]"
         />
         <View role="button" testID={`visual-remove-${props.path || "root"}`} onPress={() => props.onRemove(props.path)} class="rounded-[8px] px-2 py-2">
-          <Icon name="x" size={14} color="#e04141" />
+          <Icon name="x" size={14} color={isDark() ? "#f09d9d" : "#e04141"} />
         </View>
       </View>
     </View>
@@ -286,7 +286,7 @@ function VisualRuleNode(props: {
         </View>
         {props.path ? (
           <View role="button" testID={`visual-remove-${props.path}`} onPress={() => props.onRemove(props.path)} class="rounded-[6px] px-2 py-1">
-            <Text class="text-[11px] text-[#e04141]">删除组</Text>
+            <Text class="text-[11px] text-[#e04141] dark:text-[#f09d9d]">删除组</Text>
           </View>
         ) : null}
       </View>
@@ -305,7 +305,7 @@ function VisualRuleNode(props: {
                 }}
                 class="px-1"
               >
-                <Text class="text-[10px] text-[#636e81]">上移</Text>
+                <Text class="text-[10px] text-[#636e81] dark:text-[#8d99ab]">上移</Text>
               </View>
               <View
                 role="button"
@@ -318,7 +318,7 @@ function VisualRuleNode(props: {
                 }}
                 class="px-1"
               >
-                <Text class="text-[10px] text-[#636e81]">下移</Text>
+                <Text class="text-[10px] text-[#636e81] dark:text-[#8d99ab]">下移</Text>
               </View>
             </View>
             <VisualRuleNode
@@ -369,12 +369,12 @@ export function VisualRuleEditor(props: { tree: VisualRule; onChange: (tree: Vis
     <View testID="visual-rule-editor" class="gap-3 rounded-[9px] border border-[#d9dde5] bg-[#f7f8fa] p-3 dark:border-[rgba(255,255,255,0.08)] dark:bg-[#10141a]">
       <View class="flex-row items-center justify-between">
         <Text class="text-[12px] font-semibold text-[#161b24] dark:text-[#e8ecf3]">可视化规则树</Text>
-        <Text class="text-[11px] text-[#636e81]">支持嵌套、条件增删和顺序调整</Text>
+        <Text class="text-[11px] text-[#636e81] dark:text-[#8d99ab]">支持嵌套、条件增删和顺序调整</Text>
       </View>
       {structure() >= 0 ? renderNode() : renderNode()}
       {showPreview ? (
         <View class="rounded-[8px] bg-white p-2 dark:bg-[#161b24]">
-          <Text class="text-[10px] text-[#636e81]">JSON 预览</Text>
+          <Text class="text-[10px] text-[#636e81] dark:text-[#8d99ab]">JSON 预览</Text>
           <Text class="text-[11px] text-[#3d4759] dark:text-[#b9c3d2]" style={{ fontFamily: "monospace" }}>
             {previewText()}
           </Text>
@@ -427,7 +427,7 @@ export function RuleEditorModal(props: { testID?: string; title?: string; tree: 
         </View>
         <View class="gap-2 rounded-[8px] border border-[#d9dde5] bg-white p-3 dark:border-[rgba(255,255,255,0.08)] dark:bg-[#10141a]" style={{ width: 250 }}>
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[10px] font-semibold text-[#636e81]">Preview</Text>
+            <Text class="text-[10px] font-semibold text-[#636e81] dark:text-[#8d99ab]">Preview</Text>
             <Btn
               text="复制"
               icon="copy"
@@ -541,15 +541,7 @@ const FINAL_OPTIONS = [
 ];
 
 const INPUT_BASE =
-  "rounded-[7px] border border-[#d7dbe4] bg-white text-[12.5px] text-[#161b24] dark:border-[#2c3443] dark:bg-[#11151b] dark:text-[#e8ecf3]";
-
-function isDark(): boolean {
-  return colorScheme() === "dark";
-}
-
-function accentColor(): string {
-  return isDark() ? "#a7bcff" : "#3f5ff0";
-}
+  "rounded-[7px] border border-[#d7dbe4] bg-white text-[12.5px] text-[#161b24] dark:border-[#2c3443] dark:bg-[#11151b] dark:text-[#e8ecf3] dark:placeholder:text-[#5f6a7d] dark:focus:border-[#4a68f5]";
 
 function tertiaryIcon(): string {
   return isDark() ? "#8d99ab" : "#7f8a9c";
@@ -1021,7 +1013,7 @@ export function PoliciesPage() {
                   value={query()}
                   onChange={({ value }) => query.set(value)}
                   placeholder="搜索策略、规则集、域名..."
-                  class="h-[32px] w-full rounded-[7px] border border-[#d7dbe4] bg-white pl-8 pr-[30px] text-[12px] text-[#161b24] placeholder:text-[#8b96a8] focus:border-[#7f97f2] dark:border-[#2c3443] dark:bg-[#11151b] dark:text-[#e8ecf3]"
+                  class="h-[32px] w-full rounded-[7px] border border-[#d7dbe4] bg-white pl-8 pr-[30px] text-[12px] text-[#161b24] placeholder:text-[#8b96a8] focus:border-[#7f97f2] dark:border-[#2c3443] dark:bg-[#11151b] dark:text-[#e8ecf3] dark:placeholder:text-[#5f6a7d] dark:focus:border-[#4a68f5]"
                 />
                 <If when={query() !== ""}>
                   <View
@@ -1287,7 +1279,7 @@ export function PoliciesPage() {
                               <If when={actionMenuId() === p().id}>
                                 <Overlay anchor={menuAnchor()} placement="bottom" align="end" offset={4} margin={8} onPressOutside={() => actionMenuId.set("")} onCancel={() => actionMenuId.set("")} class="w-32 gap-1 rounded-[8px] border border-[#d9dde5] bg-white p-1.5 shadow-[0_10px_24px_rgba(16,24,40,0.14)] dark:border-[rgba(255,255,255,0.08)] dark:bg-[#1c222e]">
                                   <View testID={`detail-${p().id}`} role="button" onPress={() => { actionMenuId.set(""); detailId.set(p().id); }} class="flex-row items-center gap-2 rounded-[8px] px-3 py-2 hover:bg-[#f1f2f5] dark:hover:bg-[rgba(63,95,240,0.12)]"><Icon name="eye" size={14} color={searchIconColor} /><Text class="text-[12px] text-[#161b24] dark:text-[#e8ecf3]">查看详情</Text></View>
-                                  <View testID={`delete-${p().id}`} role="button" onPress={() => { actionMenuId.set(""); askDelete([p().id]); }} class="flex-row items-center gap-2 rounded-[8px] px-3 py-2 hover:bg-red-50 dark:hover:bg-red-950"><Icon name="trash" size={14} color="#e04141" /><Text class="text-[12px] text-[#e04141]">删除</Text></View>
+                                  <View testID={`delete-${p().id}`} role="button" onPress={() => { actionMenuId.set(""); askDelete([p().id]); }} class="flex-row items-center gap-2 rounded-[8px] px-3 py-2 hover:bg-red-50 dark:hover:bg-red-950"><Icon name="trash" size={14} color={isDark() ? "#f09d9d" : "#e04141"} /><Text class="text-[12px] text-[#e04141] dark:text-[#f09d9d]">删除</Text></View>
                                 </Overlay>
                               </If>
                             </View>
@@ -1360,11 +1352,11 @@ export function PoliciesPage() {
                   classList={{
                     "border-[rgba(63,95,240,0.28)] bg-[rgba(63,95,240,0.10)] dark:border-[rgba(63,95,240,0.35)] dark:bg-[rgba(63,95,240,0.15)]":
                       d().kind === "default",
-                    "border-[#d9dde5] bg-white hover:bg-[#f4f5f8] dark:border-[rgba(255,255,255,0.08)] dark:bg-[#161b24]":
+                    "border-[#d9dde5] bg-white hover:bg-[#f4f5f8] dark:border-[rgba(255,255,255,0.08)] dark:bg-[#161b24] dark:hover:bg-[rgba(63,95,240,0.12)]":
                       d().kind !== "default",
                   }}
                 >
-                  <Icon name="settings-2" size={14} color={d().kind === "default" ? accentColor() : tertiaryIcon()} />
+                  <Icon name="settings-2" size={14} color={d().kind === "default" ? accent() : tertiaryIcon()} />
                   <Text
                     class="text-[12px] font-medium"
                     classList={{
@@ -1387,11 +1379,11 @@ export function PoliciesPage() {
                   classList={{
                     "border-[rgba(63,95,240,0.28)] bg-[rgba(63,95,240,0.10)] dark:border-[rgba(63,95,240,0.35)] dark:bg-[rgba(63,95,240,0.15)]":
                       d().kind === "raw",
-                    "border-[#d9dde5] bg-white hover:bg-[#f4f5f8] dark:border-[rgba(255,255,255,0.08)] dark:bg-[#161b24]":
+                    "border-[#d9dde5] bg-white hover:bg-[#f4f5f8] dark:border-[rgba(255,255,255,0.08)] dark:bg-[#161b24] dark:hover:bg-[rgba(63,95,240,0.12)]":
                       d().kind !== "raw",
                   }}
                 >
-                  <Icon name="code" size={14} color={d().kind === "raw" ? accentColor() : tertiaryIcon()} />
+                  <Icon name="code" size={14} color={d().kind === "raw" ? accent() : tertiaryIcon()} />
                   <Text
                     class="text-[12px] font-medium"
                     classList={{
@@ -1486,7 +1478,7 @@ export function PoliciesPage() {
                               >
                                 <Text class="flex-1 text-[12px] text-[#161b24] dark:text-[#e8ecf3]">{o().label}</Text>
                                 <If when={d().outbound === o().value}>
-                                  <Icon name="check" size={13} color={accentColor()} />
+                                  <Icon name="check" size={13} color={accent()} />
                                 </If>
                               </View>
                             )}
@@ -1731,7 +1723,7 @@ export function PoliciesPage() {
                     role="button"
                     accessibilityLabel={t().name}
                     onPress={() => requestTemplate(t().name)}
-                    class="gap-1 rounded-[9px] border border-[#d9dde5] bg-white p-4 hover:border-[rgba(63,95,240,0.28)] hover:bg-[#f1f2f5] dark:border-[rgba(255,255,255,0.08)] dark:bg-[#161b24] dark:hover:bg-[rgba(63,95,240,0.12)]"
+                    class="gap-1 rounded-[9px] border border-[#d9dde5] bg-white p-4 hover:border-[rgba(63,95,240,0.28)] hover:bg-[#f1f2f5] dark:border-[rgba(255,255,255,0.08)] dark:bg-[#161b24] dark:hover:border-[rgba(140,165,255,0.32)] dark:hover:bg-[rgba(63,95,240,0.12)]"
                   >
                     <Text class="text-[14px] font-medium text-[#161b24] dark:text-[#e8ecf3]">{t().name}</Text>
                     <Text class="text-[12px] text-[#4f5a6d] dark:text-[#8d99ab]">{t().description}</Text>
@@ -1827,7 +1819,7 @@ export function PoliciesPage() {
                               <Text class="text-[11px] text-[#4f5a6d] dark:text-[#8d99ab]">{o().hint}</Text>
                             </View>
                             <If when={finalPick() === o().value}>
-                              <Icon name="check" size={13} color={accentColor()} />
+                              <Icon name="check" size={13} color={accent()} />
                             </If>
                           </View>
                         )}
