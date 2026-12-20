@@ -627,7 +627,7 @@ test("animates subscription and rule provider refreshes without blocking the UI"
   await resetTestState();
 });
 
-test("scrolls overflowing proxy group tabs to reach later groups", async () => {
+test("switches proxy groups from the group menu", async () => {
   await resetTestState();
   const groups = Array.from({ length: 14 }, (_, i) => ({
     name: `测试分组 ${String(i + 1).padStart(2, "0")}`,
@@ -643,17 +643,18 @@ test("scrolls overflowing proxy group tabs to reach later groups", async () => {
   ]));
   const app = await open("../ui/App.tsx", { width: 1180, height: 760 });
   await app.press("id:nav-proxies");
-  await app.waitFor("id:proxies-group-scroll");
-  await app.waitFor("id:proxy-select-0");
+  await app.waitFor("id:proxies-toolbar");
+  await app.waitFor("text:测试分组 01");
   expect(app.shows("text:节点 1-A")).toBe(true);
-  await app.scroll("id:proxies-group-scroll", 2000);
-  await app.press("id:proxy-select-13");
-  await app.waitFor("text:节点 14-A");
-  expect(app.shows("text:节点 14-A")).toBe(true);
   // “更多”按钮展开全部代理分组列表（纵向排列），点击即可切换
   await app.press("id:proxies-groups-more");
   await app.waitFor("id:proxies-groups-menu");
   expect(app.shows("id:proxies-groups-option-13")).toBe(true);
+  await app.press("id:proxies-groups-option-13");
+  await app.waitFor("text:节点 14-A");
+  await app.waitFor("id:proxies-groups-menu", { state: "gone" });
+  await app.press("id:proxies-groups-more");
+  await app.waitFor("id:proxies-groups-option-12");
   await app.press("id:proxies-groups-option-12");
   await app.waitFor("text:节点 13-A");
   await app.waitFor("id:proxies-groups-menu", { state: "gone" });

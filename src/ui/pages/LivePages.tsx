@@ -1,7 +1,7 @@
 import { computed, effect, Overlay, Scroll, signal, View } from "nsgo";
 import { Icon, Spinner } from "nsgo/ui";
 import { runtimeAction, selectProxy, proxyLatency, setSetting, snapshot, snapshotAsync, closeConnection, closeAllConnections, saveProviderLogic, ruleSetGroups as fetchRuleSetGroups, policies as fetchPolicies, readKernelLog } from "app/rover";
-import { Btn, Card, Chip, EmptyState, InputBox, Modal, PAGE_BG, PageHeader, SearchInput, StatusDot, Text, isDark, mutedIcon } from "../ui";
+import { Btn, Card, Chip, EmptyState, InputBox, Modal, PAGE_BG, PageHeader, SearchInput, StatusDot, Text, isDark, mutedIcon, showToast } from "../ui";
 
 function formatBytes(value: any): string {
   const bytes = Number(value ?? 0);
@@ -143,7 +143,6 @@ function proxyGroups(items: Array<Record<string, any>>): ProxyGroup[] {
 }
 
 export function ProxiesPage(props: { items: () => Array<Record<string, any>>; onRefresh?: () => void }) {
-  const message = signal("");
   const query = signal("");
   const activeGroup = signal("");
   const groupsMenuOpen = signal(false);
@@ -232,9 +231,8 @@ export function ProxiesPage(props: { items: () => Array<Record<string, any>>; on
       await runtimeAction("refresh");
       // 页面不再自动轮询，选完要主动重取一次快照，当前节点标记才会更新。
       props.onRefresh?.();
-      message.set(`已选择 ${node}`);
     } catch (error) {
-      message.set(String(error));
+      showToast(String(error));
     }
   };
   // 单个节点测速：只更新这个节点的结果，等待期间显示加载动画。
@@ -289,7 +287,6 @@ export function ProxiesPage(props: { items: () => Array<Record<string, any>>; on
     layout.set(next);
     setSetting("proxy-layout", next);
   };
-  const messageIsError = () => /^Error\b|失败|超时|错误/i.test(message().trim());
   const delayTone = (node: string) => {
     const value = delays()[node];
     // 还没有速度：中性样式，不标红。
@@ -359,21 +356,6 @@ export function ProxiesPage(props: { items: () => Array<Record<string, any>>; on
                   >
                     {active()?.now || "未选择"}
                   </Text>
-                  {message() !== "" ? (
-                    <View
-                      class={`flex-row items-center gap-1 rounded-full px-2 py-[2px] ${messageIsError() ? "bg-[rgba(224,65,65,0.10)] dark:bg-[rgba(224,65,65,0.16)]" : "bg-[#eef1fc] dark:bg-[rgba(63,95,240,0.2)]"}`}
-                      style={{ minWidth: 0, flexShrink: 1 }}
-                    >
-                      <Icon name={messageIsError() ? "circle-alert" : "check"} size={11} color={messageIsError() ? (dark ? "#f09d9d" : "#d03434") : dark ? "#aec1ff" : "#3450d4"} />
-                      <Text
-                        testID="proxies-message"
-                        class={`text-[11px] font-medium ${messageIsError() ? "text-[#d03434] dark:text-[#f09d9d]" : "text-[#3450d4] dark:text-[#aec1ff]"}`}
-                        style={{ minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis" }}
-                      >
-                        {message()}
-                      </Text>
-                    </View>
-                  ) : null}
                 </View>
                 <SearchInput testID="proxies-group-filter" value={query()} set={query.set} placeholder="搜索节点或分组" width={200} height={32} />
                 <View class="flex-row items-center gap-[2px] rounded-[8px] bg-[#e9ebf0] p-[3px] dark:bg-[rgba(255,255,255,0.05)]">
