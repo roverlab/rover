@@ -882,6 +882,7 @@ func startPortKernel(state *appState, regenerate bool) error {
 		_ = os.WriteFile(state.logPath, nil, 0644)
 	}
 	cmd := exec.Command(state.binaryPath, "run", "-c", state.configPath)
+	hideCommandWindow(cmd)
 	cmd.Dir = filepath.Dir(state.configPath)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
@@ -1505,7 +1506,9 @@ func downloadAndConvertRuleSet(state *appState, id, sourceURL, providerType stri
 		}
 		if binary != "" {
 			if _, err := os.Stat(binary); err == nil {
-				if out, err := exec.Command(binary, "rule-set", "decompile", srsPath).CombinedOutput(); err != nil {
+				cmd := exec.Command(binary, "rule-set", "decompile", srsPath)
+				hideCommandWindow(cmd)
+				if out, err := cmd.CombinedOutput(); err != nil {
 					_ = os.Remove(srsPath)
 					detail := strings.TrimSpace(string(out))
 					if detail == "" {
@@ -1580,7 +1583,9 @@ func compileRuleSet(binary, source, target string) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 		return err
 	}
-	msg, err := exec.Command(binary, "rule-set", "compile", "--output", target, source).CombinedOutput()
+	cmd := exec.Command(binary, "rule-set", "compile", "--output", target, source)
+	hideCommandWindow(cmd)
+	msg, err := cmd.CombinedOutput()
 	if err != nil {
 		_ = os.Remove(target)
 		detail := strings.TrimSpace(string(msg))
@@ -1600,7 +1605,9 @@ func decompileRuleSet(binary, path string) (string, error) {
 	name := file.Name()
 	file.Close()
 	defer os.Remove(name)
-	if msg, err := exec.Command(binary, "rule-set", "decompile", path, "-o", name).CombinedOutput(); err != nil {
+	cmd := exec.Command(binary, "rule-set", "decompile", path, "-o", name)
+	hideCommandWindow(cmd)
+	if msg, err := cmd.CombinedOutput(); err != nil {
 		detail := strings.TrimSpace(string(msg))
 		if detail == "" {
 			detail = err.Error()

@@ -92,7 +92,7 @@ func windowsProcessImagePath(pid uint32) (string, bool) {
 
 func killProcessTree(pid int) error {
 	cmd := exec.Command("taskkill", "/pid", strconv.Itoa(pid), "/f", "/t")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	hideCommandWindow(cmd)
 	if err := cmd.Run(); err != nil {
 		return err
 	}
@@ -122,7 +122,7 @@ func setWindowsAutoLaunch(enable bool) error {
 
 func windowsLauncherInstalled() (bool, error) {
 	cmd := exec.Command("schtasks", "/Query", "/TN", launcherTaskName, "/FO", "LIST")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	hideCommandWindow(cmd)
 	err := cmd.Run()
 	if err == nil {
 		return true, nil
@@ -150,7 +150,7 @@ func windowsLauncherAction(action string) (map[string]any, error) {
 		return nil, errors.New("未知启动器操作")
 	}
 	cmd := exec.Command("schtasks", args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	hideCommandWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		detail := strings.TrimSpace(string(out))
@@ -178,8 +178,12 @@ func windowsAutoLaunchEnabled() (bool, error) {
 	return err == nil, err
 }
 
-// hideCommandWindow keeps short-lived helper commands (such as version probes)
-// from flashing a console window in the GUI process.
+// hideCommandWindow keeps helper commands (version probes, rule-set conversion,
+// PowerShell dialogs) from flashing a console window in the GUI process. The
+// release build uses the GUI subsystem, so spawning a console program without
+// CREATE_NO_WINDOW creates a visible console that flashes. HideWindow covers
+// processes that ignore the creation flag.
 func hideCommandWindow(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	const createNoWindow = 0x08000000 // CREATE_NO_WINDOW
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow, HideWindow: true}
 }

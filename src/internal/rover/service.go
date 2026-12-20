@@ -334,6 +334,7 @@ func runElevatedScript(script, kind string) error {
 	defer os.Remove(scriptPath)
 	elevate := fmt.Sprintf(`Start-Process powershell -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File "%s"' -Verb RunAs -Wait`, scriptPath)
 	cmd := exec.Command("powershell", "-NoProfile", "-Command", elevate)
+	hideCommandWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		detail := strings.TrimSpace(string(out))
@@ -357,6 +358,7 @@ func psSingleQuote(value string) string {
 }
 func runCommand(binary string, args ...string) error {
 	cmd := exec.Command(binary, args...)
+	hideCommandWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%s: %s", err, strings.TrimSpace(string(out)))
@@ -365,6 +367,7 @@ func runCommand(binary string, args ...string) error {
 }
 func runElevatedPowerShell(script string) error {
 	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+	hideCommandWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("提权操作失败：%s %s", err, strings.TrimSpace(string(out)))

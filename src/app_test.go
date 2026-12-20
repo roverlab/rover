@@ -1,8 +1,14 @@
 package main
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -167,6 +173,93 @@ func TestPolicyPageImportTemplate(t *testing.T) {
 	}
 	if got == 0 {
 		t.Fatal("template imported no policies")
+	}
+}
+
+func subscriptionNodesYAML(count int) string {
+	var b strings.Builder
+	b.WriteString("proxies:\n")
+	for i := 0; i < count; i++ {
+		fmt.Fprintf(&b, "  - name: 节点 %d\n    type: ss\n    server: 127.0.0.1\n    port: 443\n    cipher: aes-128-gcm\n    password: test\n", i+1)
+	}
+	return b.String()
+}
+
+func TestProfileRefreshUpdatesNodeCount(t *testing.T) {
+	st := freshState(t)
+	var body atomic.Value
+	body.Store(subscriptionNodesYAML(2))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body.Load().(string)))
+	}))
+	defer server.Close()
+
+	path := filepath.Join(st.DB.DataDir(), "profiles", "profile_sub-refresh")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(subscriptionNodesYAML(2)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DB.SetProfiles([]map[string]any{{
+		"id": "sub-refresh", "name": "刷新订阅", "type": "remote", "url": server.URL, "path": "profiles/profile_sub-refresh",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 760))
+	app.Press("id:nav-profiles")
+	app.WaitFor("id:profile-nodes-0-chip", 5*time.Second)
+	app.WaitFor("id:profile-nodes-0-chip >> text:\"2\"", 5*time.Second)
+
+	body.Store(subscriptionNodesYAML(3))
+	app.Press("id:profile-refresh-0")
+	app.WaitFor("id:profile-nodes-0-chip >> text:\"3\"", 5*time.Second)
+}
+
+func TestScheduledUpdatesWaitIntervalAfterFailure(t *testing.T) {
+	st := freshState(t)
+	st.SetRuntimeContext(context.Background())
+	st.SetLogPath(filepath.Join(filepath.Dir(st.DB.Path()), "app.log"))
+	var profileHits, providerHits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/profile":
+			profileHits.Add(1)
+		case "/rules":
+			providerHits.Add(1)
+		}
+		http.Error(w, "blocked", http.StatusForbidden)
+	}))
+	defer server.Close()
+	if err := st.DB.SetProfiles([]map[string]any{{
+		"id": "blocked-profile", "name": "blocked", "type": "remote", "url": server.URL + "/profile", "updateInterval": 86400,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DB.SetProviders([]map[string]any{{
+		"id": "blocked-rules", "name": "blocked", "type": "clash", "url": server.URL + "/rules", "enabled": true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSetting("rule-provider-update-interval", "86400"); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	if st.RunScheduledUpdates(now) {
+		t.Fatal("failed updates should not report a successful change")
+	}
+	if profileHits.Load() != 1 || providerHits.Load() != 1 {
+		t.Fatalf("first run hits = profile %d, provider %d", profileHits.Load(), providerHits.Load())
+	}
+	st.RunScheduledUpdates(now.Add(time.Minute))
+	if profileHits.Load() != 1 || providerHits.Load() != 1 {
+		t.Fatalf("failed items retried after one minute: profile %d, provider %d", profileHits.Load(), providerHits.Load())
+	}
+	st.RunScheduledUpdates(now.Add(86400 * time.Second))
+	if profileHits.Load() != 2 || providerHits.Load() != 2 {
+		t.Fatalf("failed items not retried after interval: profile %d, provider %d", profileHits.Load(), providerHits.Load())
 	}
 }
 

@@ -898,7 +898,9 @@ func chooseFile(mode string) (string, error) {
 		if mode == "save" {
 			command = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.SaveFileDialog; $d.Filter='Rover 配置 (*.json;*.zip)|*.json;*.zip|所有文件 (*.*)|*.*'; if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($d.FileName)}"
 		}
-		out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command", command).Output()
+		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command", command)
+		hideCommandWindow(cmd)
+		out, err := cmd.Output()
 		if err != nil {
 			return "", fmt.Errorf("打开系统文件选择器失败：%w", err)
 		}
@@ -942,7 +944,9 @@ func chooseBackupFile(save bool) (string, error) {
 		} else {
 			command = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='导入 Rover 配置'; $d.Filter='Rover 配置备份 (*.zip)|*.zip'; $d.Multiselect=$false; if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($d.FileName)}"
 		}
-		out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command", command).Output()
+		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command", command)
+		hideCommandWindow(cmd)
+		out, err := cmd.Output()
 		if err != nil {
 			return "", fmt.Errorf("打开系统文件选择器失败：%w", err)
 		}
@@ -1977,11 +1981,11 @@ func appendAppLog(level, module, message string) error {
 }
 
 // appLogMarker is the unified prefix concatenated in front of every
-// application event's lowercase module (app.kernel, app.config, ...), so a
-// single search (app.) finds them in both sing-box.log and app-*.log. Plain
-// lowercase text avoids colliding with bracketed kernel log text and with
-// ANSI-residue stripping in the Logs page.
-const appLogMarker = "app."
+// application event's lowercase module (roverapp.kernel, roverapp.config, ...),
+// so a single search (roverapp.) finds them in both sing-box.log and
+// app-*.log. Plain lowercase text avoids colliding with bracketed kernel log
+// text and with ANSI-residue stripping in the Logs page.
+const appLogMarker = "roverapp."
 
 func appLogLevelLabel(level string) string {
 	switch strings.ToLower(strings.TrimSpace(level)) {
@@ -1998,9 +2002,9 @@ func appLogLevelLabel(level string) string {
 
 // appendAppEvent records one application event in both log sinks: the daily
 // app-YYYY-MM-DD.log and sing-box.log (the file the Logs page reads). Both
-// lines carry the "app.<module>" tag so they are easy to filter out of kernel
-// noise. Callers must not hold the global mu lock: appendAppLog takes it to
-// resolve the log directory.
+// lines carry the "roverapp.<module>" tag so they are easy to filter out of
+// kernel noise. Callers must not hold the global mu lock: appendAppLog takes it
+// to resolve the log directory.
 func appendAppEvent(state *appState, level, module, message string) {
 	label := appLogLevelLabel(level)
 	module = strings.ToLower(strings.TrimSpace(module))
@@ -2009,13 +2013,13 @@ func appendAppEvent(state *appState, level, module, message string) {
 	}
 	message = strings.TrimSpace(message)
 	// app-YYYY-MM-DD.log keeps its "[time] [LEVEL] [module] message" layout
-	// with the tag as the module name: "[app.kernel] 开启内核".
+	// with the tag as the module name: "[roverapp.kernel] 开启内核".
 	_ = appendAppLog(strings.ToLower(label), appLogMarker+module, message)
 	if state == nil || strings.TrimSpace(state.logPath) == "" {
 		return
 	}
 	// sing-box.log uses the "LEVEL:" prefix the Logs page parses for severity:
-	// "2026-12-19 22:00:00 INFO: app.kernel 开启内核".
+	// "2026-12-19 22:00:00 INFO: roverapp.kernel 开启内核".
 	appendRuntimeLog(state.logPath, fmt.Sprintf("%s: %s%s %s", label, appLogMarker, module, message))
 }
 
@@ -3959,6 +3963,7 @@ func appAddNamedSubscription(urlText, name string) error {
 	if err := state.db.SetProfiles(records); err != nil {
 		return err
 	}
+	recordProfileRefreshLocked(state, id)
 	requestConfigRefresh(state)
 	return nil
 }
@@ -4145,7 +4150,11 @@ func refreshSubscriptionContent(id string) error {
 		if info != nil {
 			p["subscriptionUserinfo"] = info
 		}
-		return state.db.SetProfiles(current)
+		if err := state.db.SetProfiles(current); err != nil {
+			return err
+		}
+		recordProfileRefreshLocked(state, id)
+		return nil
 	}
 	return errors.New("未找到订阅")
 }
@@ -4284,7 +4293,11 @@ func downloadRuleProviderContent(id string) error {
 		if stringValue(provider["id"]) == id {
 			current[j]["path"] = relativeProfilePath(state.db, path)
 			current[j]["last_update"] = nowISO()
-			return state.db.SetProviders(current)
+			if err := state.db.SetProviders(current); err != nil {
+				return err
+			}
+			recordProviderRefreshLocked(state, id)
+			return nil
 		}
 	}
 	return errors.New("未找到规则集")

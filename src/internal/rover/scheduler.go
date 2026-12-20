@@ -26,34 +26,77 @@ func resetSchedulerTimers(state *appState) {
 	mu.Unlock()
 }
 
+func parseUpdateTime(value string) (int64, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05"} {
+		if stamp, err := time.ParseInLocation(layout, value, time.Local); err == nil {
+			return stamp.Unix(), true
+		}
+	}
+	return 0, false
+}
+
 func updateDue(last any, seconds int, now time.Time) bool {
 	if seconds <= 0 {
 		return false
 	}
-	value := stringValue(last)
-	if value == "" {
+	stamp, ok := parseUpdateTime(stringValue(last))
+	if !ok {
 		return true
 	}
-	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05"} {
-		if stamp, err := time.ParseInLocation(layout, value, time.Local); err == nil {
-			return now.Unix()-stamp.Unix() >= int64(seconds)
-		}
+	return now.Unix()-stamp >= int64(seconds)
+}
+
+// Scheduler attempt timestamps live in appState and are shared with manual
+// refresh handlers, so every access holds mu. A failed attempt is recorded too:
+// otherwise an unreachable subscription would be retried on every one-minute
+// tick instead of waiting for its interval.
+func scheduledAttempt(state *appState, profiles bool, id string) int64 {
+	mu.Lock()
+	defer mu.Unlock()
+	if profiles {
+		return state.lastProfileUpdate[id]
 	}
-	return true
+	return state.lastProviderUpdate[id]
+}
+
+func markScheduledAttempt(state *appState, profiles bool, id string, at int64) {
+	mu.Lock()
+	defer mu.Unlock()
+	if profiles {
+		if state.lastProfileUpdate == nil {
+			state.lastProfileUpdate = map[string]int64{}
+		}
+		state.lastProfileUpdate[id] = at
+		return
+	}
+	if state.lastProviderUpdate == nil {
+		state.lastProviderUpdate = map[string]int64{}
+	}
+	state.lastProviderUpdate[id] = at
+}
+
+func recordProfileRefreshLocked(state *appState, id string) {
+	if state.lastProfileUpdate == nil {
+		state.lastProfileUpdate = map[string]int64{}
+	}
+	state.lastProfileUpdate[id] = time.Now().Unix()
+}
+
+func recordProviderRefreshLocked(state *appState, id string) {
+	if state.lastProviderUpdate == nil {
+		state.lastProviderUpdate = map[string]int64{}
+	}
+	state.lastProviderUpdate[id] = time.Now().Unix()
 }
 
 func runScheduledUpdates(state *appState, now time.Time) bool {
 	mu.Lock()
 	profiles, providers := state.db.Records("profiles"), state.db.ProviderRecords()
 	raw := state.db.Setting("rule-provider-update-interval", "86400")
-	if state.lastProfileUpdate == nil {
-		state.lastProfileUpdate = map[string]int64{}
-	}
-	if state.lastProviderUpdate == nil {
-		state.lastProviderUpdate = map[string]int64{}
-	}
-	lastProfiles := state.lastProfileUpdate
-	lastProviders := state.lastProviderUpdate
 	mu.Unlock()
 	interval, err := strconv.Atoi(raw)
 	if err != nil {
@@ -70,14 +113,19 @@ func runScheduledUpdates(state *appState, now time.Time) bool {
 		if id == "" || stringValue(p["url"]) == "" || seconds <= 0 {
 			continue
 		}
-		if nowSecs-lastProfiles[id] < int64(seconds) {
+		last := scheduledAttempt(state, true, id)
+		if nowSecs-last < int64(seconds) {
+			continue
+		}
+		if last == 0 && !updateDue(p["last_update"], seconds, now) {
 			continue
 		}
 		if state.runtimeCtx != nil && state.runtimeCtx.Err() != nil {
 			return changed
 		}
-		if err := refreshSubscriptionContent(id); err == nil {
-			lastProfiles[id] = nowSecs
+		err := refreshSubscriptionContent(id)
+		markScheduledAttempt(state, true, id, nowSecs)
+		if err == nil {
 			changed = true
 		} else {
 			appendAppEvent(state, "warn", "Scheduler", "自动更新订阅失败 ("+id+"): "+err.Error())
@@ -94,14 +142,19 @@ func runScheduledUpdates(state *appState, now time.Time) bool {
 		if _, hasProfileID := p["profile_id"].(string); hasProfileID {
 			continue
 		}
-		if nowSecs-lastProviders[id] < int64(interval) {
+		last := scheduledAttempt(state, false, id)
+		if nowSecs-last < int64(interval) {
+			continue
+		}
+		if last == 0 && !updateDue(p["last_update"], interval, now) {
 			continue
 		}
 		if state.runtimeCtx != nil && state.runtimeCtx.Err() != nil {
 			return changed
 		}
-		if err := downloadRuleProviderContent(id); err == nil {
-			lastProviders[id] = nowSecs
+		err := downloadRuleProviderContent(id)
+		markScheduledAttempt(state, false, id, nowSecs)
+		if err == nil {
 			changed = true
 		} else {
 			appendAppEvent(state, "warn", "Scheduler", "自动更新规则集失败 ("+id+"): "+err.Error())

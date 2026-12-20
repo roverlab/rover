@@ -56,17 +56,38 @@ function profileHost(url: any): string {
 // 节点数量异步读取并按订阅缓存：渲染卡片时直接读信号，不在布局期间解析订阅文件。
 const profileCounts = signal<Record<string, number>>({});
 const profileCountsInFlight = new Set<string>();
+const profileCountRevisions: Record<string, number> = {};
+async function loadProfileCount(id: string) {
+  if (!id) return;
+  const revision = (profileCountRevisions[id] ?? 0) + 1;
+  profileCountRevisions[id] = revision;
+  try {
+    const list = await profileNodes(id);
+    if (profileCountRevisions[id] !== revision) return;
+    const count = Array.isArray(list) ? list.length : 0;
+    profileCounts.update((map) => ({ ...map, [id]: count }));
+  } catch {
+    if (profileCountRevisions[id] !== revision) return;
+    profileCounts.update((map) => ({ ...map, [id]: 0 }));
+  }
+}
+function forgetProfileCount(id: string) {
+  delete profileCountRevisions[id];
+  if (id in profileCounts()) {
+    profileCounts.update((map) => {
+      const next = { ...map };
+      delete next[id];
+      return next;
+    });
+  }
+}
 async function ensureProfileCounts(items: Array<Record<string, any>>) {
   for (const item of items) {
     const id = String(item.id ?? "");
     if (!id || id in profileCounts() || profileCountsInFlight.has(id)) continue;
     profileCountsInFlight.add(id);
     try {
-      const list = await profileNodes(id);
-      const count = Array.isArray(list) ? list.length : 0;
-      profileCounts.update((map) => ({ ...map, [id]: count }));
-    } catch {
-      profileCounts.update((map) => ({ ...map, [id]: 0 }));
+      await loadProfileCount(id);
     } finally {
       profileCountsInFlight.delete(id);
     }
@@ -237,6 +258,7 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
     try {
       await refreshSubscription(id);
       reload();
+      await loadProfileCount(id);
       showToast("订阅已更新");
     } catch (error) {
       showToast(`更新失败: ${profileErrorText(error)}`);
@@ -320,7 +342,9 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
     if (contentSaving()) return;
     contentSaving.set(true);
     try {
-      await saveProfileContent(String(content()?.item?.id ?? ""), contentEdit());
+      const id = String(content()?.item?.id ?? "");
+      await saveProfileContent(id, contentEdit());
+      await loadProfileCount(id);
       content.set(null);
       showToast("配置已保存");
     } catch (error) {
@@ -874,6 +898,7 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
             if (target) {
               try {
                 deleteCollection("profiles", String(target.id ?? ""));
+                forgetProfileCount(String(target.id ?? ""));
                 persist(items().filter((entry) => entry.id !== target.id));
                 showToast("配置已删除");
               } catch (error) {
