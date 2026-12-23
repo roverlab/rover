@@ -70,6 +70,7 @@ type Snapshot struct {
 }
 
 type database struct {
+	profileCount  int            // Kept alongside the encoded collection, including on import/rollback.
 	Policies      []Policy       `json:"policies"`
 	Settings      map[string]any `json:"settings"`
 	RuleProviders []ruleProvider `json:"ruleProviders"`
@@ -142,6 +143,9 @@ func backupCorrupt(path string) {
 		_ = os.WriteFile(backup, raw, 0o644)
 	}
 }
+
+func (s *Store) ProfileCount() int { return s.db.profileCount }
+func (s *Store) PolicyCount() int  { return len(s.db.Policies) }
 
 func (s *Store) Snapshot() Snapshot {
 	out := make([]Policy, len(s.db.Policies))
@@ -279,6 +283,9 @@ func (s *Store) ReplaceRecords(collection string, records []map[string]any) erro
 		s.db.extra = map[string]json.RawMessage{}
 	}
 	s.db.extra[collection] = blob
+	if collection == "profiles" {
+		s.db.profileCount = len(records)
+	}
 	return s.persist()
 }
 
@@ -932,6 +939,9 @@ func (s *Store) decode(raw []byte) error {
 			return err
 		}
 		s.db.extra[key] = data
+		if key == "profiles" {
+			s.db.profileCount = len(records)
+		}
 	}
 	for key, blob := range bag {
 		if !known[key] {

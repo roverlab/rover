@@ -5,9 +5,10 @@ go 1.27.5
 require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/gorilla/websocket v1.5.3
-	github.com/nsgo-dev/nsgo v0.6.1-nightly.20261215.0.20261216011704-1c9ca1f5b325
-	github.com/nsgo-dev/nsgo-tsx v0.1.0
+	github.com/nsgo-dev/nsgo v0.7.0
+	github.com/nsgo-dev/nsgo-tsx v0.2.0
 	go.yaml.in/yaml/v3 v3.0.6
+	golang.org/x/sys v0.51.0
 )
 
 require (
@@ -41,7 +42,6 @@ require (
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/term v0.49.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
@@ -52,4 +52,5 @@ require (
 tool (
 	github.com/nsgo-dev/nsgo-tsx/cmd/nsgo-tsx
 	github.com/nsgo-dev/nsgo/cmd/nsgo
+	roverlab.dev/rover/nsgo-tsx-rover/cmd/nsgo-roverui
 )

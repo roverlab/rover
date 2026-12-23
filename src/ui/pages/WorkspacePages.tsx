@@ -1,6 +1,6 @@
 import { Clipboard, computed, effect, Overlay, PanResponder, Scroll, signal, View } from "nsgo";
 import { Icon, Spinner } from "nsgo/ui";
-import { snapshot, snapshotAsync, setSetting, replaceCollection, deleteCollection, saveSettings, dnsAction, dnsServerRefs, addNamedSubscription, refreshSubscription, profileContent, saveProfileContent, profileNodes, importLocalProfile, chooseFile, downloadRuleProvider, downloadAllProviders, ruleProviderContent, saveRuleProvider, profileOrder, ruleSetGroups as fetchRuleSetGroups, proxyLatency, updateRuleProvider, deleteRuleProvider, ruleProviderOrder } from "app/rover";
+import { snapshot, pageSnapshot, pageSnapshotAsync, runtimeAction, allSettings, setSetting, replaceCollection, deleteCollection, saveSettings, dnsAction, dnsServerRefs, addNamedSubscription, refreshSubscription, profileContent, saveProfileContent, profileNodes, importLocalProfile, chooseFile, downloadRuleProvider, downloadAllProviders, ruleProviderContent, saveRuleProvider, profileOrder, ruleSetGroups as fetchRuleSetGroups, proxyLatency, updateRuleProvider, deleteRuleProvider, ruleProviderOrder } from "app/rover";
 import { AlertDialog, Btn, Card, Chip, ConfirmDialog, Divider, EmptyState, InputBox, Modal, MultiLineServerField, PAGE_BG, PageHeader, RuleSetPickerModal, SearchInput, SelectField, StatusDot, Switch, Text, Toast, isDark, mutedIcon, showToast, toastText } from "../ui";
 import { createAdvancedRuleField, logicalToVisual, visualGroup, visualToLogical, visualRuleCount, type VisualRule } from "./Policies";
 
@@ -107,41 +107,41 @@ function profileNodeLabel(node: Record<string, any>, profileName: string): strin
   return raw || tag;
 }
 
-function profileNodeRuntimeKey(node: Record<string, any>, profileName: string, proxies: Array<Record<string, any>>): string {
-  const names = [String(node.tag ?? ""), String(node.name ?? "")].filter(Boolean);
-  const keys = proxies.map((proxy) => String(proxy.name ?? ""));
-  const prefix = String(profileName ?? "").trim();
-  const candidates = [String(node.tag ?? ""), prefix && node.name ? `${prefix} | ${node.name}` : "", ...names].filter(Boolean);
-  const direct = candidates.find((candidate) => keys.includes(candidate));
-  if (direct) return direct;
-  const bySuffix = keys.find((key) => names.some((name) => key === name || key.endsWith(` | ${name}`) || key.startsWith(`${name} [`)));
-  return bySuffix ?? candidates[names.length > 0 ? names.length - 1 : 0] ?? names[0] ?? "";
+// Index once per refresh. Exact names precede aliases; ambiguous aliases keep
+// the first matching proxy in runtime order, as in the original linear lookup.
+function indexProxies(proxies: Array<Record<string, any>>, profileName: string) {
+  const exact = new Map<string, number>();
+  const aliases = new Map<string, number>();
+  const prefix = profileName.trim();
+  const entries = proxies.map((proxy, i) => {
+    const key = String(proxy.name ?? "");
+    if (!exact.has(key)) exact.set(key, i);
+    for (let pos = key.indexOf(" | "); pos >= 0; pos = key.indexOf(" | ", pos + 1)) {
+      const alias = key.slice(pos + 3);
+      if (!aliases.has(alias)) aliases.set(alias, i);
+    }
+    for (let pos = key.indexOf(" ["); pos >= 0; pos = key.indexOf(" [", pos + 1)) {
+      const alias = key.slice(0, pos);
+      if (!aliases.has(alias)) aliases.set(alias, i);
+    }
+    const history = proxy.history;
+    const delay = Array.isArray(history) ? history[history.length - 1]?.delay : undefined;
+    return { name: key, delay };
+  });
+  return (node: Record<string, any>) => {
+    const tag = String(node.tag ?? "");
+    const name = String(node.name ?? "");
+    const prefixed = prefix && name ? `${prefix} | ${name}` : "";
+    for (const key of [tag, prefixed, name]) {
+      const i = key ? exact.get(key) : undefined;
+      if (i !== undefined) return entries[i];
+    }
+    const first = Math.min(tag ? aliases.get(tag) ?? Infinity : Infinity, name ? aliases.get(name) ?? Infinity : Infinity);
+    return entries[first] ?? { name: prefixed || tag || name, delay: undefined };
+  };
 }
 
-// 页面组件会随父级重渲染被重新调用（应用每秒取一次快照），组件体内声明的信号
-// 每次都是新的：节点测速结果、排队状态和进行中的测速必须放在模块级才不会丢。
 const MAX_CONCURRENT_TESTS = 20;
-const nodesLatencyStore: Record<string, string> = {};
-const nodesStateStore: Record<string, "queued" | "testing"> = {};
-const nodesLatencies = signal<Record<string, string>>({});
-const nodesStates = signal<Record<string, "queued" | "testing">>({});
-const nodesTestingAll = signal(false);
-// 每次打开节点弹窗换一个令牌：上一轮还在跑的测速不再写入当前弹窗。
-let nodesRun = 0;
-
-function publishNodesLatencies() {
-  nodesLatencies.set({ ...nodesLatencyStore });
-}
-
-function publishNodesStates() {
-  nodesStates.set({ ...nodesStateStore });
-}
-
-function setNodeState(key: string, state: "queued" | "testing" | null) {
-  if (state === null) delete nodesStateStore[key];
-  else nodesStateStore[key] = state;
-  publishNodesStates();
-}
 
 function profileErrorText(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -160,13 +160,21 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
   const editName = signal("");
   const editUrl = signal("");
   const editInterval = signal("");
-  const content = signal<{ item: Record<string, any>; body: string } | null>(null);
+  const content = signal<Record<string, any> | null>(null);
   const contentEdit = signal("");
   const nodesDialog = signal<Record<string, any> | null>(null);
   const nodesList = signal<Array<Record<string, any>>>([]);
   const nodesSearch = signal("");
   const nodesHideTimeout = signal(false);
   const nodesMessage = signal("");
+  const nodesTestingAll = signal(false);
+  const nodesLatencies = new Map<string, string>();
+  const nodesStates = new Map<string, "queued" | "testing">();
+  let pendingNodes: [string, string[]][] = [];
+  const nodesRevision = signal(0);
+  let nodesTimer: ReturnType<typeof setTimeout> | undefined;
+  let nodesRun = 0;
+  let contentRun = 0;
   const menuOpen = signal("");
   const menuAnchor = signal<any>(null);
   const menuAnchors: Record<string, any> = {};
@@ -210,7 +218,7 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
   });
 
   const reload = () => {
-    const latest = JSON.parse(snapshot());
+    const latest = JSON.parse(pageSnapshot("profiles"));
     items.set(latest.profileItems ?? []);
   };
   const persist = (next: Array<Record<string, any>>) => {
@@ -234,7 +242,7 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
       if (url.trim()) {
         await addNamedSubscription(url, trimmedName);
         if (intervalValue > 0) {
-          const latest = JSON.parse(snapshot()).profileItems ?? [];
+          const latest = JSON.parse(pageSnapshot("profiles")).profileItems ?? [];
           const next = latest.map((entry: Record<string, any>, index: number) => (index === latest.length - 1 ? { ...entry, updateInterval: intervalValue } : entry));
           replaceCollection("profiles", JSON.stringify(next));
         }
@@ -322,125 +330,159 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
       showToast(`更新失败: ${profileErrorText(error)}`);
     }
   };
+  const closeContent = () => {
+    contentRun++;
+    content.set(null);
+    contentEdit.set("");
+    contentLoading.set(false);
+    contentSaving.set(false);
+  };
   const openContent = async (item: Record<string, any>) => {
-    content.set({ item, body: "" });
+    const run = ++contentRun;
+    content.set(item);
     contentEdit.set("");
     contentLoading.set(true);
     try {
       const body = await profileContent(String(item.id ?? ""));
-      contentEdit.set(body);
-      content.set({ item, body });
+      if (run === contentRun) contentEdit.set(body);
     } catch (error) {
-      const text = String((error as any)?.message ?? error);
-      contentEdit.set(text);
-      content.set({ item, body: text });
+      if (run === contentRun) contentEdit.set(profileErrorText(error));
     } finally {
-      contentLoading.set(false);
+      if (run === contentRun) contentLoading.set(false);
     }
   };
   const saveContent = async () => {
-    if (contentSaving()) return;
+    if (!content() || contentSaving()) return;
+    const run = contentRun;
     contentSaving.set(true);
     try {
-      const id = String(content()?.item?.id ?? "");
+      const id = String(content()?.id ?? "");
       await saveProfileContent(id, contentEdit());
       await loadProfileCount(id);
-      content.set(null);
+      if (run !== contentRun) return;
+      closeContent();
       showToast("配置已保存");
     } catch (error) {
-      showToast(`保存失败: ${profileErrorText(error)}`);
+      if (run === contentRun) showToast(`保存失败: ${profileErrorText(error)}`);
     } finally {
-      contentSaving.set(false);
+      if (run === contentRun) contentSaving.set(false);
     }
   };
-  const openNodes = async (item: Record<string, any>) => {
-    nodesDialog.set(item);
+  const closeNodes = () => {
+    nodesRun++;
+    if (nodesTimer !== undefined) clearTimeout(nodesTimer);
+    nodesTimer = undefined;
+    nodesDialog.set(null);
+    nodesList.set([]);
     nodesSearch.set("");
     nodesHideTimeout.set(false);
-    nodesRun += 1;
+    nodesLoading.set(false);
     nodesTestingAll.set(false);
-    for (const key of Object.keys(nodesLatencyStore)) delete nodesLatencyStore[key];
-    for (const key of Object.keys(nodesStateStore)) delete nodesStateStore[key];
-    publishNodesLatencies();
-    publishNodesStates();
+    nodesLatencies.clear();
+    nodesStates.clear();
+    pendingNodes = [];
     nodesMessage.set("");
-    nodesList.set([]);
+  };
+  effect(() => () => {
+    closeNodes();
+    closeContent();
+  });
+  const loadProxyIndex = async (run: number, item: Record<string, any>) => {
+    if (run !== nodesRun) return;
+    await runtimeAction("refresh");
+    if (run !== nodesRun) return;
+    const raw = await pageSnapshotAsync("proxies");
+    if (run !== nodesRun) return;
+    return indexProxies(JSON.parse(raw).proxyItems ?? [], String(item.name ?? ""));
+  };
+  const openNodes = async (item: Record<string, any>) => {
+    closeNodes();
+    const run = nodesRun;
+    nodesDialog.set(item);
     nodesLoading.set(true);
     try {
       const list = await profileNodes(String(item.id ?? ""));
+      if (run !== nodesRun) return;
       const normalized = Array.isArray(list) ? list : [];
       nodesList.set(normalized);
-      try {
-        const proxies = (JSON.parse(await snapshotAsync()).proxyItems ?? []) as Array<Record<string, any>>;
-        for (const node of normalized) {
-          const key = profileNodeRuntimeKey(node, String(item.name ?? ""), proxies);
-          const proxy = proxies.find((entry) => String(entry.name ?? "") === key);
-          const history = proxy?.history;
-          if (Array.isArray(history) && history.length > 0) {
-            const latest = history[history.length - 1] as Record<string, any>;
-            if (latest && typeof latest.delay === "number") nodesLatencyStore[profileNodeKey(node)] = latest.delay === 0 ? "超时" : `${latest.delay}ms`;
-          }
-        }
-      } catch {}
-      publishNodesLatencies();
+      nodesLoading.set(false);
+      if (normalized.length === 0) return;
+      // Show the local list immediately, even when the kernel is offline.
+      const lookup = await loadProxyIndex(run, item).catch(() => undefined);
+      if (run !== nodesRun || !lookup) return;
+      for (const node of normalized) {
+        const { delay } = lookup(node);
+        if (typeof delay === "number") nodesLatencies.set(profileNodeKey(node), delay === 0 ? "超时" : `${delay}ms`);
+      }
+      nodesRevision.update(n => n + 1);
     } catch (error) {
-      nodesList.set([]);
-      publishNodesLatencies();
+      if (run !== nodesRun) return;
       nodesMessage.set(String((error as any)?.message ?? error));
     } finally {
-      nodesLoading.set(false);
+      if (run === nodesRun) nodesLoading.set(false);
     }
   };
-  const nodesHasAnyDelay = () => Object.keys(nodesLatencies()).length > 0;
   const nodeIsTimeout = (node: Record<string, any>): boolean => {
-    const delay = nodesLatencies()[profileNodeKey(node)];
-    if (delay === "超时") return true;
-    if (delay === undefined && nodesHasAnyDelay()) return true;
-    return false;
+    const delay = nodesLatencies.get(profileNodeKey(node));
+    return delay === "超时" || (delay === undefined && nodesLatencies.size > 0);
   };
-  const filteredNodes = () => {
+  const filteredNodes = computed(() => {
     const words = nodesSearch().trim().toLowerCase().split(/\s+/).filter(Boolean);
     const profileName = String(nodesDialog()?.name ?? "");
+    const hide = nodesHideTimeout();
+    if (!hide && !words.length) return nodesList();
+    if (hide) nodesRevision();
     return nodesList().filter((node) => {
-      if (nodesHideTimeout() && nodeIsTimeout(node)) return false;
+      if (hide && nodeIsTimeout(node)) return false;
       if (words.length === 0) return true;
       const haystack = `${profileNodeLabel(node, profileName)} ${String(node.name ?? "")} ${String(node.tag ?? "")} ${String(node.type ?? "")}`.toLowerCase();
       return words.every((word) => haystack.includes(word));
     });
+  });
+  // Coalesce worker completions, instead of cloning two full maps per node.
+  const publishNodes = () => {
+    if (nodesTimer !== undefined) clearTimeout(nodesTimer);
+    nodesTimer = undefined;
+    nodesRevision.update(n => n + 1);
+  };
+  const scheduleNodes = () => {
+    if (nodesTimer === undefined) nodesTimer = setTimeout(publishNodes, 50);
   };
   const testAllNodes = async () => {
     if (nodesTestingAll()) return;
     const current = nodesDialog();
-    if (!current) return;
-    const run = nodesRun;
+    if (!current || !nodesList().length) return;
+    const run = ++nodesRun;
     nodesTestingAll.set(true);
     nodesMessage.set("");
     try {
-      const proxies = (JSON.parse(snapshot()).proxyItems ?? []) as Array<Record<string, any>>;
-      const keyMap: Record<string, string> = {};
-      const requestNames: string[] = [];
+      let lookup = await loadProxyIndex(run, current);
+      if (run !== nodesRun || !lookup) return;
+      const groups = new Map<string, string[]>();
       for (const node of nodesList()) {
-        const runtimeKey = profileNodeRuntimeKey(node, String(current.name ?? ""), proxies);
+        const runtimeKey = lookup(node).name;
         if (!runtimeKey) continue;
-        keyMap[profileNodeKey(node)] = runtimeKey;
-        requestNames.push(runtimeKey);
+        const key = profileNodeKey(node);
+        const keys = groups.get(runtimeKey);
+        if (keys) keys.push(key);
+        else groups.set(runtimeKey, [key]);
+        nodesStates.set(key, "queued");
       }
-      if (requestNames.length === 0) {
+      if (!groups.size) {
         nodesMessage.set("无法连接代理核心，请确认内核已启动");
         return;
       }
       // 多个订阅节点可能共用同一个运行时节点，按运行时名去重后再测速。
-      const uniqueNames = Array.from(new Set(requestNames));
-      const keysOf = (runtimeKey: string) => nodesList().map(profileNodeKey).filter((key) => keyMap[key] === runtimeKey);
-      for (const name of uniqueNames) for (const key of keysOf(name)) nodesStateStore[key] = "queued";
-      publishNodesStates();
+      pendingNodes = Array.from(groups.entries());
+      groups.clear();
+      lookup = undefined;
+      scheduleNodes();
       let cursor = 0;
       const worker = async () => {
-        while (cursor < uniqueNames.length) {
-          const name = uniqueNames[cursor++];
-          const keys = keysOf(name);
-          if (run !== nodesRun) return;
-          for (const key of keys) setNodeState(key, "testing");
+        while (run === nodesRun && cursor < pendingNodes.length) {
+          const [name, keys] = pendingNodes[cursor++];
+          for (const key of keys) nodesStates.set(key, "testing");
+          scheduleNodes();
           let value = "超时";
           try {
             value = String(await proxyLatency(name));
@@ -449,18 +491,25 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
           }
           if (run !== nodesRun) return;
           const label = /^\d+$/.test(value) ? `${value}ms` : value;
-          for (const key of keys) nodesLatencyStore[key] = label;
-          publishNodesLatencies();
-          for (const key of keys) setNodeState(key, null);
+          for (const key of keys) {
+            nodesLatencies.set(key, label);
+            nodesStates.delete(key);
+          }
+          scheduleNodes();
         }
       };
       const workers: Array<Promise<void>> = [];
-      for (let i = 0; i < Math.min(MAX_CONCURRENT_TESTS, uniqueNames.length); i++) workers.push(worker());
+      for (let i = 0; i < Math.min(MAX_CONCURRENT_TESTS, pendingNodes.length); i++) workers.push(worker());
       for (const pending of workers) await pending;
     } catch (error) {
-      nodesMessage.set(String((error as any)?.message ?? error));
+      if (run === nodesRun) nodesMessage.set(profileErrorText(error));
     } finally {
-      if (run === nodesRun) nodesTestingAll.set(false);
+      if (run === nodesRun) {
+        pendingNodes = [];
+        nodesStates.clear();
+        publishNodes();
+        nodesTestingAll.set(false);
+      }
     }
   };
   const filtered = () => {
@@ -776,13 +825,13 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
       {content() ? (
         <Modal
           testID="profile-content-dialog"
-          title={`查看配置${content()?.item?.name ? ` - ${String(content()!.item.name)}` : ""}`}
+          title={`查看配置${content()?.name ? ` - ${String(content()!.name)}` : ""}`}
           width={760}
-          onClose={() => content.set(null)}
+          onClose={closeContent}
           headerRight={<Btn icon="copy" variant="ghost" size="sm" onPress={() => { try { Clipboard.writeText(contentEdit()); } catch {} }} />}
           footer={
             <>
-              <Btn testID="profile-content-close" text="关闭" variant="ghost" onPress={() => content.set(null)} />
+              <Btn testID="profile-content-close" text="关闭" variant="ghost" onPress={closeContent} />
               <Btn
                 testID="profile-content-save"
                 text="保存内容"
@@ -808,7 +857,7 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
           testID="profile-nodes-dialog"
           title={`订阅节点${nodesDialog()?.name ? ` - ${String(nodesDialog()!.name)}` : ""}`}
           width={640}
-          onClose={() => nodesDialog.set(null)}
+          onClose={closeNodes}
           footer={
             <>
               <View class="flex-1 flex-row items-center gap-2">
@@ -817,7 +866,7 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
                   <Text class="text-[12px] text-[#768193] dark:text-[#8d99ab]">{filteredNodes().length} / {nodesList().length}</Text>
                 ) : null}
               </View>
-              <Btn testID="profile-nodes-close" text="关闭" variant="secondary" onPress={() => nodesDialog.set(null)} />
+              <Btn testID="profile-nodes-close" text="关闭" variant="secondary" onPress={closeNodes} />
             </>
           }
         >
@@ -860,8 +909,10 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
               <Scroll style={{ maxHeight: 360 }}>
                 <View class="flex-row flex-wrap gap-2">
                   {filteredNodes().map((node) => {
-                    const delay = nodesLatencies()[profileNodeKey(node)];
-                    const state = nodesStates()[profileNodeKey(node)];
+                    nodesRevision();
+                    const key = profileNodeKey(node);
+                    const delay = nodesLatencies.get(key);
+                    const state = nodesStates.get(key);
                     const timeout = delay === "超时";
                     const delayTone = delay === undefined ? "" : timeout ? "text-[#d03434] dark:text-[#f09d9d]" : parseInt(delay, 10) < 200 ? "text-[#128a4e] dark:text-[#45cfa6]" : parseInt(delay, 10) < 500 ? "text-[#a85a12] dark:text-[#e6c15e]" : "text-[#d03434] dark:text-[#f09d9d]";
                     return (
@@ -979,7 +1030,7 @@ function serverLabel(servers: Array<Record<string, any>>, id: string): string {
 function DnsSettingsDialog(props: { servers: Array<Record<string, any>>; onClose: () => void }) {
   let settings: Record<string, string> = {};
   try {
-    settings = JSON.parse(snapshot()).settings ?? {};
+    settings = JSON.parse(allSettings());
   } catch {}
   const unmatched = signal(settings["dns-unmatched-server"] ?? "");
   const resolve = signal(settings["dns-resolve-server"] ?? "");
@@ -1329,7 +1380,7 @@ export function DnsPage(props: { items: Array<Record<string, any>>; servers: Arr
   };
   let initialSettings: Record<string, string> = {};
   try {
-    initialSettings = JSON.parse(snapshot()).settings ?? {};
+    initialSettings = JSON.parse(allSettings());
   } catch {}
   const unmatched = signal(initialSettings["dns-unmatched-server"] ?? "");
 
@@ -2464,12 +2515,12 @@ export function ProvidersPage(props: { items: Array<Record<string, any>> }) {
 
   const reload = () => {
     try {
-      items.set(JSON.parse(snapshot()).providerItems ?? []);
+      items.set(JSON.parse(pageSnapshot("providers")).providerItems ?? []);
     } catch {}
   };
   const syncInterval = () => {
     try {
-      const raw = JSON.parse(snapshot()).settings?.["rule-provider-update-interval"];
+      const raw = JSON.parse(allSettings())["rule-provider-update-interval"];
       interval.set(raw !== undefined && raw !== null && raw !== "" ? String(raw) : "86400");
     } catch {
       interval.set("86400");

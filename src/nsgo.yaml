@@ -15,7 +15,6 @@ build:
   open: false
   targets: [windows_x64, macos_arm64, linux_x64, web]
 
-# The TSX plugin compiles the native TSX screens ahead for builds and reloads them in nsgo dev,
-# type-checks it in nsgo check and runs its *.test.tsx in nsgo test.
+# Delegate development and checks to nsgo-tsx; split native release bundles locally.
 plugins:
-  github.com/nsgo-dev/nsgo-tsx/cmd/nsgo-tsx:
+  roverlab.dev/rover/nsgo-tsx-rover/cmd/nsgo-roverui:

@@ -43,24 +43,37 @@ type trafficPoint struct {
 type runtimeData struct {
 	mu                         sync.RWMutex
 	proxies, connections, logs []map[string]any
-	lastError                  string
-	service                    map[string]any
-	serviceAt                  time.Time
-	serviceBusy                bool
-	currentTraffic             trafficPoint
-	totalTraffic               trafficPoint
-	trafficHistory             []trafficPoint
+	// Page-scoped context cancels in-flight requests and sockets on navigation.
+	activePage      string
+	pageCtx         context.Context
+	cancelPage      context.CancelFunc
+	refreshMu       sync.Mutex
+	connectionsWSAt time.Time
+	lastError       string
+	service         map[string]any
+	serviceAt       time.Time
+	serviceBusy     bool
+	currentTraffic  trafficPoint
+	totalTraffic    trafficPoint
+	trafficHistory  []trafficPoint
 }
 
 func (r *runtimeData) snapshot() (p, c, l []map[string]any, e string) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return cloneRecords(r.proxies), cloneRecords(r.connections), cloneRecords(r.logs), r.lastError
+	return recordsOrEmpty(r.proxies), recordsOrEmpty(r.connections), recordsOrEmpty(r.logs), r.lastError
+}
+
+func recordsOrEmpty(rows []map[string]any) []map[string]any {
+	if rows == nil {
+		return []map[string]any{}
+	}
+	return rows
 }
 func (r *runtimeData) trafficSnapshot() (trafficPoint, trafficPoint, []trafficPoint) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	history := append([]trafficPoint(nil), r.trafficHistory...)
+	history := append([]trafficPoint{}, r.trafficHistory...)
 	return r.currentTraffic, r.totalTraffic, history
 }
 
@@ -88,19 +101,49 @@ func (r *runtimeData) refreshServiceAsync() {
 	}()
 }
 
-func (r *runtimeData) set(p, c, l []map[string]any, e string) {
+// API and log readers transfer ownership. Published batches are immutable:
+// readers can encode them after unlocking, even during the next refresh.
+func (r *runtimeData) publish(ctx context.Context, p, c, l []map[string]any, e string, fetched bool, started time.Time) {
 	r.mu.Lock()
-	r.proxies, r.connections, r.logs, r.lastError = cloneRecords(p), cloneRecords(c), cloneRecords(l), e
-	r.mu.Unlock()
+	defer r.mu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	r.proxies, r.logs = p, l
+	if fetched && r.connectionsWSAt.Before(started) {
+		r.connections, r.lastError = c, e
+	}
 }
 
 // setConnections replaces only the connection list. The connections WebSocket
 // delivers a full list on every message, so cloning the proxy and log records
 // next to it would triple the allocation for nothing.
-func (r *runtimeData) setConnections(c []map[string]any) {
+func (r *runtimeData) setConnections(ctx context.Context, c []map[string]any) {
 	r.mu.Lock()
-	r.connections = cloneRecords(c)
+	if ctx.Err() == nil {
+		r.connections, r.connectionsWSAt, r.lastError = c, time.Now(), ""
+	}
 	r.mu.Unlock()
+}
+
+func (r *runtimeData) setPage(parent context.Context, page string) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if page == r.activePage {
+		return nil
+	}
+	if r.cancelPage != nil {
+		r.cancelPage()
+	}
+	r.activePage = page
+	r.pageCtx, r.cancelPage = context.WithCancel(parent)
+	if page != "proxies" && page != "profiles" {
+		r.proxies = nil
+	}
+	r.connections, r.logs = nil, nil
+	r.connectionsWSAt = time.Time{}
+	r.lastError = ""
+	return r.pageCtx
 }
 func (r *runtimeData) addTraffic(up, down int64) {
 	r.mu.Lock()
@@ -368,7 +411,6 @@ func initRuntime(state *appState, binary string) {
 	state.runtime = &runtimeData{}
 	state.runtimeCtx, state.runtimeCancel = context.WithCancel(context.Background())
 	go runtimeLoop(state)
-	go websocketLoop(state)
 	go trafficWebSocketLoop(state)
 	go maintenanceLoop(state)
 	go func() {
@@ -405,17 +447,14 @@ func trafficWebSocketLoop(state *appState) {
 	}
 }
 
-func websocketLoop(state *appState) {
-	for {
-		if state.runtimeCtx.Err() != nil {
-			return
-		}
+func websocketLoop(ctx context.Context, state *appState) {
+	for ctx.Err() == nil {
 		if kernelRunning(state) {
-			openConnectionsWebSocket(state)
+			openConnectionsWebSocket(ctx, state)
 		}
 		select {
 		case <-time.After(5 * time.Second):
-		case <-state.runtimeCtx.Done():
+		case <-ctx.Done():
 			return
 		}
 	}
@@ -427,40 +466,79 @@ func runtimeLoop(state *appState) {
 		select {
 		case <-ticker.C:
 			syncKernelStatus(state, false)
-			refreshRuntime(state)
+			refreshRuntime(state, false)
 		case <-state.runtimeCtx.Done():
 			return
 		}
 	}
 }
-func refreshRuntime(state *appState) {
+func refreshRuntime(state *appState, manual bool) {
 	if state == nil || state.runtime == nil {
 		return
 	}
-	settings := runtimeSettings(state)
-	api := clashAPIURL(settings)
-	secret := settings["api-secret"]
-	p, _ := fetchAPI(api, secret, "/proxies")
-	c, err := fetchAPI(api, secret, "/connections")
-	l := readRuntimeLogs(state.logPath, 240)
-	serviceLog := filepath.Join(filepath.Dir(state.configPath), "sing-box.log")
-	if settings["dashboard-tun-mode"] == "true" && filepath.Clean(serviceLog) != filepath.Clean(state.logPath) {
-		l = append(l, readRuntimeLogs(serviceLog, 240)...)
+	r := state.runtime
+	r.mu.RLock()
+	page, ctx := r.activePage, r.pageCtx
+	r.mu.RUnlock()
+	if ctx == nil || ctx.Err() != nil {
+		return
 	}
-	if len(p) == 0 {
+	// The proxy view and subscription node dialogs explicitly request data.
+	if page != "logs" && page != "connections" && !(manual && (page == "proxies" || page == "profiles")) {
+		return
+	}
+	if manual {
+		r.refreshMu.Lock()
+	} else if !r.refreshMu.TryLock() {
+		return
+	}
+	defer r.refreshMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	started := time.Now()
+	var p, c, l []map[string]any
+	var message string
+	switch page {
+	case "proxies", "profiles":
+		settings := runtimeSettings(state)
+		p, _ = fetchAPIContext(ctx, clashAPIURL(settings), settings["api-secret"], "/proxies")
+		if len(p) == 0 && ctx.Err() == nil {
+			mu.Lock()
+			p = state.db.Records("proxyItems")
+			mu.Unlock()
+		}
+	case "connections":
+		r.mu.RLock()
+		fresh := started.Sub(r.connectionsWSAt) < 3*time.Second
+		r.mu.RUnlock()
+		if fresh && !manual {
+			return
+		}
+		settings := runtimeSettings(state)
+		var err error
+		c, err = fetchAPIContext(ctx, clashAPIURL(settings), settings["api-secret"], "/connections")
+		if err != nil && kernelRunning(state) {
+			message = err.Error()
+		}
+	case "logs":
 		mu.Lock()
-		p = state.db.Records("proxyItems")
+		tun := state.db.Setting("dashboard-tun-mode", "false") == "true"
 		mu.Unlock()
+		l = readRuntimeLogs(state.logPath, 240)
+		serviceLog := filepath.Join(filepath.Dir(state.configPath), "sing-box.log")
+		if tun && filepath.Clean(serviceLog) != filepath.Clean(state.logPath) {
+			l = append(l, readRuntimeLogs(serviceLog, 240)...)
+		}
 	}
-	if err != nil && kernelRunning(state) {
-		state.runtime.set(p, c, l, err.Error())
-	} else {
-		state.runtime.set(p, c, l, "")
-	}
+	r.publish(ctx, p, c, l, message, page == "connections", started)
 }
 func fetchAPI(base, secret, endpoint string) ([]map[string]any, error) {
+	return fetchAPIContext(context.Background(), base, secret, endpoint)
+}
+func fetchAPIContext(ctx context.Context, base, secret, endpoint string) ([]map[string]any, error) {
 	base = normalizedAPIEndpoint(base)
-	req, err := http.NewRequest(http.MethodGet, base+endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1298,7 +1376,7 @@ func openTrafficWebSocket(state *appState) {
 	}
 }
 
-func openConnectionsWebSocket(state *appState) {
+func openConnectionsWebSocket(ctx context.Context, state *appState) {
 	settings := runtimeSettings(state)
 	raw := strings.TrimRight(clashAPIURL(settings), "/")
 	u, err := url.Parse(raw)
@@ -1316,12 +1394,14 @@ func openConnectionsWebSocket(state *appState) {
 		q.Set("token", secret)
 		u.RawQuery = q.Encode()
 	}
-	conn, _, err := websocket.DefaultDialer.Dial(u.String(), nil)
+	conn, _, err := websocket.DefaultDialer.DialContext(ctx, u.String(), nil)
 	if err != nil {
 		return
 	}
 	defer conn.Close()
-	for {
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	for ctx.Err() == nil {
 		_, message, err := conn.ReadMessage()
 		if err != nil {
 			return
@@ -1345,7 +1425,7 @@ func openConnectionsWebSocket(state *appState) {
 				connections = append(connections, m)
 			}
 		}
-		state.runtime.setConnections(connections)
+		state.runtime.setConnections(ctx, connections)
 	}
 }
 

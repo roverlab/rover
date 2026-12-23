@@ -50,6 +50,7 @@ type appState struct {
 	runtimeCtx            context.Context
 	runtimeCancel         context.CancelFunc
 	testMode              bool
+	testLiveDetails       bool // opt-in local fixture, never enable real system actions
 	testServiceInstalled  bool
 	testServiceRunning    bool
 	testDNSRunning        bool
@@ -514,9 +515,9 @@ type appSnapshotView struct {
 	ProxyItems      []map[string]any  `json:"proxyItems"`
 	LogItems        []map[string]any  `json:"logItems"`
 	ConnectionItems []map[string]any  `json:"connectionItems"`
-	CurrentTraffic  map[string]any    `json:"currentTraffic"`
-	TotalTraffic    map[string]any    `json:"totalTraffic"`
-	TrafficHistory  []map[string]any  `json:"trafficHistory"`
+	CurrentTraffic  trafficPoint      `json:"currentTraffic"`
+	TotalTraffic    trafficPoint      `json:"totalTraffic"`
+	TrafficHistory  []trafficPoint    `json:"trafficHistory"`
 	RuntimeError    string            `json:"runtimeError"`
 	PID             int               `json:"pid"`
 	StartedAt       int64             `json:"startedAt"`
@@ -556,44 +557,17 @@ func appSnapshot() (string, error) {
 	if strings.TrimSpace(settings["global-group-rules"]) == "" {
 		settings["global-group-rules"] = defaultGroupRules
 	}
-	policies := active.db.Snapshot().Policies
 	proxyItems := []map[string]any{}
 	connectionItems := []map[string]any{}
 	logItems := []map[string]any{}
-	currentTraffic := map[string]any{"up": int64(0), "down": int64(0), "time": int64(0)}
-	totalTraffic := map[string]any{"up": int64(0), "down": int64(0), "time": int64(0)}
-	trafficHistory := []map[string]any{}
+	var currentTraffic, totalTraffic trafficPoint
+	trafficHistory := []trafficPoint{}
 	var runtimeError string
 	if active.runtime != nil {
 		proxyItems, connectionItems, logItems, runtimeError = active.runtime.snapshot()
-		current, total, history := active.runtime.trafficSnapshot()
-		currentTraffic = map[string]any{"up": current.Up, "down": current.Down, "time": current.Time}
-		totalTraffic = map[string]any{"up": total.Up, "down": total.Down, "time": total.Time}
-		for _, point := range history {
-			trafficHistory = append(trafficHistory, map[string]any{"up": point.Up, "down": point.Down, "time": point.Time})
-		}
+		currentTraffic, totalTraffic, trafficHistory = active.runtime.trafficSnapshot()
 	}
-	service := map[string]any{}
-	proxyEnabled := active.testSystemProxy
-	if !active.testMode {
-		proxyEnabled = systemProxyEnabled()
-		if active.runtime != nil {
-			// 缓存过期时在后台重新检查，本次仍返回现有缓存，下一次快照即可看到新状态。
-			active.runtime.refreshServiceAsync()
-			active.runtime.mu.RLock()
-			service = active.runtime.service
-			active.runtime.mu.RUnlock()
-		}
-	}
-	if active.testMode {
-		service = map[string]any{
-			"platform": runtime.GOOS, "supported": true, "available": true,
-			"socketAvailable": active.testServiceRunning, "binaryInstalled": active.testServiceInstalled,
-			"serviceLoaded": active.testServiceInstalled, "installed": active.testServiceInstalled,
-			"running": active.testServiceRunning, "dnsRunning": active.testDNSRunning,
-			"singboxRunning": active.testServiceRunning && active.running, "singboxStartTime": active.startedAt,
-		}
-	}
+	service, proxyEnabled, tunEnabled := serviceSnapshotLocked()
 	groups := []string{}
 	if parsed, err := parseKernelGroups(settingsOr(settings, "global-group-rules", defaultGroupRules)); err == nil {
 		for _, group := range parsed {
@@ -610,7 +584,7 @@ func appSnapshot() (string, error) {
 		Port:            settingsOr(settings, "mixed-port", "7890"),
 		Mode:            settingsOr(settings, "dashboard-mode", "rule"),
 		Profiles:        countRecords(profileItems),
-		Policies:        len(policies),
+		Policies:        active.db.PolicyCount(),
 		DNSPolicies:     countRecords(dnsPolicyItems),
 		Providers:       active.db.ProviderCount(),
 		ProfileItems:    profileItems,
@@ -630,20 +604,106 @@ func appSnapshot() (string, error) {
 		AppVersion:      resolvedAppVersion(),
 		Service:         service,
 		SystemProxy:     proxyEnabled,
-		TunMode: func() bool {
-			if active.testMode {
-				return active.testTunMode
-			}
-			return active.db.Setting("dashboard-tun-mode", "false") == "true"
-		}(),
-		Settings: settings,
-		TestMode: active.testMode,
-		Groups:   groups,
+		TunMode:         tunEnabled,
+		Settings:        settings,
+		TestMode:        active.testMode,
+		Groups:          groups,
 	})
 	if err != nil {
 		return "", err
 	}
 	return string(body), nil
+}
+
+func serviceSnapshotLocked() (map[string]any, bool, bool) {
+	if active.testMode {
+		return map[string]any{
+			"platform": runtime.GOOS, "supported": true, "available": true,
+			"socketAvailable": active.testServiceRunning, "binaryInstalled": active.testServiceInstalled,
+			"serviceLoaded": active.testServiceInstalled, "installed": active.testServiceInstalled,
+			"running": active.testServiceRunning, "dnsRunning": active.testDNSRunning,
+			"singboxRunning": active.testServiceRunning && active.running, "singboxStartTime": active.startedAt,
+		}, active.testSystemProxy, active.testTunMode
+	}
+	service := map[string]any{}
+	if r := active.runtime; r != nil {
+		r.refreshServiceAsync()
+		r.mu.RLock()
+		service = r.service
+		r.mu.RUnlock()
+	}
+	return service, systemProxyEnabled(), active.db.Setting("dashboard-tun-mode", "false") == "true"
+}
+
+// Only collect fields consumed by the active view. Keep the original full
+// snapshot bindings for callers that explicitly need multiple collections.
+func pageSnapshot(page string) (string, error) {
+	mu.Lock()
+	view, err := pageViewLocked(page)
+	mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	body, err := json.Marshal(view)
+	return string(body), err
+}
+
+func pageViewLocked(page string) (map[string]any, error) {
+	if active == nil || active.db == nil {
+		return nil, errors.New("数据库尚未打开")
+	}
+	db, r := active.db, active.runtime
+	view := map[string]any{"running": active.running, "testMode": active.testMode, "port": db.Setting("mixed-port", "7890")}
+	switch page {
+	case "dashboard", "settings":
+		view["service"], view["systemProxy"], view["tunMode"] = serviceSnapshotLocked()
+		if page == "settings" {
+			view["appVersion"] = resolvedAppVersion()
+			break
+		}
+		view["profiles"], view["policies"] = db.ProfileCount(), db.PolicyCount()
+		view["mode"] = db.Setting("dashboard-mode", "rule")
+		var current, total trafficPoint
+		history := []trafficPoint{}
+		var message string
+		if r != nil {
+			current, total, history = r.trafficSnapshot()
+			r.mu.RLock()
+			message = r.lastError
+			r.mu.RUnlock()
+		}
+		view["currentTraffic"], view["totalTraffic"], view["trafficHistory"], view["runtimeError"] = current, total, history, message
+	case "logs", "connections", "proxies":
+		if active.testLiveDetails {
+			view["testMode"] = false // exercise actual UI polling against the fixture
+		}
+		var proxies, connections, logs []map[string]any
+		if r != nil {
+			proxies, connections, logs, _ = r.snapshot()
+		}
+		switch page {
+		case "logs":
+			view["logItems"] = recordsOrEmpty(logs)
+		case "connections":
+			view["connectionItems"] = recordsOrEmpty(connections)
+		case "proxies":
+			view["proxyItems"] = recordsOrEmpty(proxies)
+		}
+	case "profiles":
+		view["profileItems"] = db.Records("profiles")
+	case "dns":
+		view["dnsItems"], view["dnsServerItems"] = recordsByOrder(db.Records("dnsPolicies")), db.Records("dnsServers")
+	case "providers":
+		view["providerItems"] = db.ProviderRecords()
+	case "policies": // The policy editor loads its own records.
+	default:
+		return nil, fmt.Errorf("未知页面: %s", page)
+	}
+	return view, nil
+}
+
+func pageSnapshotAsync(_ context.Context, page string) (string, error) {
+	return pageSnapshot(page)
 }
 
 func settingsOr(settings map[string]string, key, fallback string) string {
@@ -3763,10 +3823,21 @@ func appSetTestKernelLog(content string) error {
 		return errors.New("仅测试模式可写入内核日志")
 	}
 	path := filepath.Join(filepath.Dir(state.db.Path()), "test-sing-box.log")
+	defer mu.Unlock()
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		return err
+	}
 	state.logPath = path
 	state.logLineSnapshot = 0
-	mu.Unlock()
-	return os.WriteFile(path, []byte(content), 0644)
+	// Test pages do not run the production log collector. Seed the same
+	// bounded tail synchronously, like the proxy and connection fixtures.
+	if state.runtime == nil {
+		state.runtime = &runtimeData{}
+	}
+	state.runtime.mu.Lock()
+	state.runtime.logs = readRuntimeLogs(path, 240)
+	state.runtime.mu.Unlock()
+	return nil
 }
 
 // appTestNetworkCheckCount reports how many exit-IP checks the UI requested so
@@ -3855,7 +3926,7 @@ func appRuntimeAction(action string) error {
 	}
 	switch action {
 	case "refresh":
-		refreshRuntime(state)
+		refreshRuntime(state, true)
 		return nil
 	case "clearLogs":
 		if state.testMode {
@@ -3865,6 +3936,11 @@ func appRuntimeAction(action string) error {
 				state.runtime.mu.Unlock()
 			}
 			return nil
+		}
+		// A refresh already reading the old tail must publish before we clear it.
+		if state.runtime != nil {
+			state.runtime.refreshMu.Lock()
+			defer state.runtime.refreshMu.Unlock()
 		}
 		runtimeLogMu.Lock()
 		err := os.WriteFile(state.logPath, nil, 0600)
@@ -3895,6 +3971,36 @@ func appRuntimeAction(action string) error {
 	default:
 		return errors.New("未知运行操作")
 	}
+}
+
+// appSetRuntimePage is called by the UI when a page becomes active. Runtime
+// detail collection is demand-driven so an idle dashboard does not retain or
+// repeatedly decode proxy, connection, and log lists.
+func appSetRuntimePage(page string) error {
+	mu.Lock()
+	state := active
+	defer mu.Unlock()
+	if state == nil {
+		return errors.New("运行时尚未初始化")
+	}
+	// Fixtures supply their own data without a running kernel or background I/O.
+	if state.testMode && !state.testLiveDetails {
+		return nil
+	}
+	if state.runtime == nil || state.runtimeCtx == nil {
+		return nil
+	}
+	ctx := state.runtime.setPage(state.runtimeCtx, page)
+	if ctx == nil {
+		return nil
+	}
+	if page == "connections" {
+		go websocketLoop(ctx, state)
+	}
+	if page == "logs" || page == "connections" {
+		go refreshRuntime(state, false)
+	}
+	return nil
 }
 func appAddSubscription(urlText string) error { return appAddNamedSubscription(urlText, "") }
 
@@ -4973,6 +5079,8 @@ func init() {
 	tsx.RegisterFunctions("app/rover", map[string]any{
 		"snapshot":             appSnapshot,
 		"snapshotAsync":        appSnapshotAsync,
+		"pageSnapshot":         pageSnapshot,
+		"pageSnapshotAsync":    pageSnapshotAsync,
 		"setSetting":           appSetSetting,
 		"saveSettings":         appSaveSettings,
 		"setAutoLaunch":        appSetAutoLaunchAsync,
@@ -5009,6 +5117,7 @@ func init() {
 		"openDataDirectory":    appOpenDataDirectoryAsync,
 		"openProjectWebsite":   appOpenProjectWebsiteAsync,
 		"runtimeAction":        appRuntimeActionAsync,
+		"setRuntimePage":       appSetRuntimePage,
 		"serviceAction":        appServiceActionAsync,
 		"systemProxy":          appSystemProxyAsync,
 		"tunMode":              appTunModeAsync,

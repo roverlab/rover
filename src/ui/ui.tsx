@@ -1,13 +1,24 @@
 import { colorScheme, effect, Overlay, Scroll, signal, Text as NsgoText, View } from "nsgo";
 import { Dialog, Input } from "nsgo/base";
 import { Icon, Spinner } from "nsgo/ui";
-// 打包器解包 WOFF2 并在应用挂载前注册字体，默认导出就是它的 family 名。
-import flagFont from "../assets/fonts/TwemojiCountryFlags.woff2";
 
-// Windows 的 Segoe UI Emoji 不含国旗（🇭🇰 之类会退化成两个字母），Tauri 版把
-// Twemoji Country Flags 放在 font-family 链首位（src/index.css）。ViewStyle 不接受
-// fontFamily，所以这里统一包一层 Text；显式传入的 fontFamily（如 monospace）优先。
-const FLAG_FONT = `"${flagFont}", "Segoe UI"`;
+// Regional indicator pairs need a fallback on Windows. Keep the font out of
+// the dashboard bundle and use native default/monospace styles elsewhere.
+const flagFamily = signal("");
+let loadingFlags = false;
+function flagStyle(props: any) {
+  const style = props.style;
+  if (style?.fontFamily) return style;
+  const text = props.children;
+  if (typeof text !== "string" || !/\ud83c[\udde6-\uddff]\ud83c[\udde6-\uddff]/.test(text)) return style;
+  const family = flagFamily();
+  if (family) return { ...style, fontFamily: family };
+  if (!loadingFlags) {
+    loadingFlags = true;
+    void import("./flagFont").then(m => flagFamily.set(m.family)).catch(() => { loadingFlags = false; });
+  }
+  return style;
+}
 
 // 原生桌面风设计令牌：中性灰底、细描边、扁平强调色、克制的圆角与阴影。
 export const TOKENS = {
@@ -19,7 +30,7 @@ export const TOKENS = {
 
 export function Text(props: any) {
   return (
-    <NsgoText class={props.class} testID={props.testID} style={{ fontFamily: FLAG_FONT, ...(props.style ?? {}) }}>
+    <NsgoText class={props.class} testID={props.testID} style={flagStyle(props)}>
       {props.children}
     </NsgoText>
   );

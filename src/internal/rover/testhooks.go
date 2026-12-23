@@ -69,8 +69,20 @@ func (a *TestApp) SetLogPath(path string)                { a.state.logPath = pat
 func (a *TestApp) LogPath() string                       { return a.state.logPath }
 func (a *TestApp) SetRuntimeContext(ctx context.Context) { a.state.runtimeCtx = ctx }
 func (a *TestApp) ResetRuntimeData()                     { a.state.runtime = &runtimeData{} }
-func (a *TestApp) SetSkipServiceProbe(skip bool)         { a.state.skipServiceProbe = skip }
-func (a *TestApp) DetachKernel()                         { detachPortKernel(a.state) }
+func (a *TestApp) EnableLiveDetails(ctx context.Context) {
+	a.state.testLiveDetails = true
+	a.state.runtimeCtx = ctx
+	a.ResetRuntimeData()
+}
+
+func (a *TestApp) RuntimePage() string {
+	r := a.state.runtime
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.activePage
+}
+func (a *TestApp) SetSkipServiceProbe(skip bool) { a.state.skipServiceProbe = skip }
+func (a *TestApp) DetachKernel()                 { detachPortKernel(a.state) }
 
 func (a *TestApp) GenerateKernelConfig() (map[string]any, error) {
 	return generateKernelConfig(a.state)

@@ -30,6 +30,26 @@ func Root(cx *core.Scope, tsxRoot func(*core.Scope) core.Node, trayIcon []byte) 
 	// Keep the native window title aligned with the product name rather than the
 	// framework default (which otherwise appears as "NSGo" on Windows).
 	desktop.SetTitle(cx, "Rover")
+	// The shell has only small icons and two map backgrounds. This budget
+	// applies to unused images, never to images currently being displayed.
+	var reclaim *time.Timer
+	stopReclaim := func() {
+		if reclaim != nil {
+			reclaim.Stop()
+			reclaim = nil
+		}
+	}
+	cx.Cleanup(stopReclaim)
+	cx.Effect(func() {
+		stopReclaim()
+		if cx.Env().Lifecycle() == core.LifecycleBackground {
+			cx.SetImageCacheLimit(0)
+			// Debounce rapid hide/show; don't run periodic GC in the tray.
+			reclaim = time.AfterFunc(2*time.Second, debug.FreeOSMemory)
+		} else {
+			cx.SetImageCacheLimit(2 << 20)
+		}
+	})
 	if window := cx.CurrentWindow(); window != nil {
 		window.OnClosing(cx, func(event *core.WindowClosing) { event.Cancel(); window.Hide() })
 	}
@@ -121,7 +141,14 @@ func Main(root func(*core.Scope) core.Node, width, height core.Points) {
 			}
 		}
 	}
-	nsgo.Run(root, nsgo.WindowSize(width, height), nsgo.WindowTitleBar(core.TitleBarHidden, 40))
+	var reclaim sync.Once
+	nsgo.Run(func(cx *core.Scope) core.Node {
+		node := root(cx)
+		// Wait until the initial TSX mount is complete. FreeOSMemory already
+		// runs a GC; never force another one on subsequent renders or polls.
+		reclaim.Do(func() { time.AfterFunc(3*time.Second, debug.FreeOSMemory) })
+		return node
+	}, nsgo.WindowSize(width, height), nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 	appendAppEvent(state, "info", "App", "关闭应用")
 }
 

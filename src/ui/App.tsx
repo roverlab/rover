@@ -1,16 +1,15 @@
-import { Canvas, computed, effect, Image, mount, Scroll, setColorScheme, signal, View } from "nsgo";
+import { Canvas, computed, effect, Image, lifecycle, mount, Scroll, setColorScheme, signal, untracked, View } from "nsgo";
 import { Clipboard } from "nsgo";
 import { TitleBar } from "nsgo/base";
 import { Window } from "nsgo/desktop";
 import { Icon } from "nsgo/ui";
-import roverIcon from "../assets/rover-icon.png";
-import { PoliciesPage } from "./pages/Policies";
-import { ProfilesPage, DnsPage, ProvidersPage } from "./pages/WorkspacePages";
-import { ProxiesPage, LogsPage, ConnectionsPage, logsSearchActive, connectionsPaused } from "./pages/LivePages";
+import roverIcon from "./sidebar-icon.png";
+import { setRuntimePage } from "app/rover";
+import { logsSearchActive, logsPaused, connectionsPaused } from "./liveState";
 import { Btn, Card, InputBox, Modal, PAGE_BG, PanelTitle, SectionHeader, SelectField, Switch, Text, Toast, isDark, mutedIcon, showToast, toastText } from "./ui";
-import { COUNTRY_MAP_POINTS, LAND_RINGS, WORLD_MAP_ASPECT } from "./worldMap";
+import { WorldMap } from "./WorldMapView";
 
-import { snapshot, snapshotAsync, setSetting, saveSettings, setRunning, config, networkCheck, networkInterfaces, buildInfo, openDataDirectory, openProjectWebsite, serviceAction, systemProxy, tunMode, exportConfig, importConfig, setAutoLaunch, getAutoLaunch, registerTrayHandler, runtimeAction } from "app/rover";
+import { allSettings, pageSnapshot, pageSnapshotAsync, setSetting, saveSettings, setRunning, config, networkCheck, networkInterfaces, buildInfo, openDataDirectory, openProjectWebsite, serviceAction, systemProxy, tunMode, exportConfig, importConfig, setAutoLaunch, getAutoLaunch, registerTrayHandler, runtimeAction } from "app/rover";
 
 export type Page = "dashboard" | "proxies" | "profiles" | "logs" | "connections" | "policies" | "dns" | "providers" | "settings";
 
@@ -312,66 +311,6 @@ function OutboundCard(props: { mode: string; onMode: (mode: string) => void }) {
         })}
       </View>
     </Card>
-  );
-}
-
-function WorldMap(props: { code: string }) {
-  const dark = isDark();
-  return (
-    <View class="w-full" style={{ height: 118 }}>
-      <Canvas
-        class="h-full w-full"
-        draw={(cx, size) => {
-          const w = size.width;
-          const h = size.height;
-          if (w <= 0 || h <= 0) return;
-          cx.clearRect(0, 0, w, h);
-
-          // 参考 Tauri 版：land-110m 陆地轮廓 + Natural Earth 投影，保持原始比例居中
-          const mapW = Math.min(w, h * WORLD_MAP_ASPECT);
-          const mapH = mapW / WORLD_MAP_ASPECT;
-          const ox = (w - mapW) / 2;
-          const oy = (h - mapH) / 2;
-          const px = (nx: number) => ox + nx * mapW;
-          const py = (ny: number) => oy + ny * mapH;
-
-          // 陆地轮廓：统一填充并用细描边勾出海岸线
-          cx.beginPath();
-          for (const ring of LAND_RINGS) {
-            cx.moveTo(px(ring[0]), py(ring[1]));
-            for (let i = 2; i < ring.length; i += 2) cx.lineTo(px(ring[i]), py(ring[i + 1]));
-            cx.closePath();
-          }
-          cx.fillStyle = dark ? "#2d3a4f" : "#dfe6ee";
-          cx.fill("evenodd");
-          cx.strokeStyle = dark ? "#1e293b" : "#c4cdd8";
-          cx.lineWidth = 0.6;
-          cx.lineJoin = "round";
-          cx.stroke();
-
-          // 检测到的国家：外圈脉冲环 + 蓝色核心圆点
-          const code = String(props.code ?? "").trim().toUpperCase();
-          const point = code ? COUNTRY_MAP_POINTS[code] : null;
-          if (point) {
-            const mx = px(point[0]);
-            const my = py(point[1]);
-            const color = dark ? "#5c9aff" : "#3b82f6";
-            cx.strokeStyle = dark ? "rgba(92,154,255,0.45)" : "rgba(59,130,246,0.45)";
-            cx.lineWidth = 1.4;
-            cx.beginPath();
-            cx.arc(mx, my, 9, 0, Math.PI * 2);
-            cx.stroke();
-            cx.fillStyle = color;
-            cx.beginPath();
-            cx.arc(mx, my, 4.4, 0, Math.PI * 2);
-            cx.fill();
-            cx.strokeStyle = dark ? "#0b0f19" : "#ffffff";
-            cx.lineWidth = 1.5;
-            cx.stroke();
-          }
-        }}
-      />
-    </View>
   );
 }
 
@@ -770,7 +709,7 @@ function SettingsPage(props: { data: () => ViewData; onSaved: () => void }) {
   };
   let settings: Record<string, string> = {};
   try {
-    settings = JSON.parse(snapshot()).settings ?? {};
+    settings = JSON.parse(allSettings());
   } catch {}
   const port = signal(settings["mixed-port"] || "7890");
   const api = signal(settings["api-url"] ?? "http://127.0.0.1:9090");
@@ -1283,52 +1222,87 @@ function SettingsPage(props: { data: () => ViewData; onSaved: () => void }) {
 
 function App() {
   const page = signal<Page>("dashboard");
-  // 进入首页时自动检测一次出口地址（首次打开也算），只依赖 page，
-  // 不订阅轮询快照，避免每秒刷新时重复触发检测。
+  const policies = signal<typeof import("./pages/Policies") | null>(null);
+  const workspace = signal<typeof import("./pages/WorkspacePages") | null>(null);
+  const live = signal<typeof import("./pages/LivePages") | null>(null);
+  const retry = signal(0);
+  const failed = signal(false);
+  // An unfocused but visible window is still live. Pause the producer and
+  // consumer together; retain filters, frozen snapshots and unsaved forms.
+  const hidden = computed(() => lifecycle() === "background");
+  const demand = computed(() => {
+    if (hidden()) return "hidden";
+    const current = page();
+    if (current === "logs" && (logsSearchActive() || logsPaused())) return "paused";
+    if (current === "connections" && connectionsPaused()) return "paused";
+    return current;
+  });
+  effect(() => { setRuntimePage(demand()); });
   effect(() => {
-    if (page() !== "dashboard") return;
-    let throughProxy = false;
-    try {
-      throughProxy = Boolean((JSON.parse(snapshot()) as ViewData).running);
-    } catch {}
-    void detectNetwork(throughProxy);
+    const current = page();
+    retry();
+    failed.set(false);
+    let disposed = false;
+    const onError = () => { if (!disposed) failed.set(true); };
+    // Each module owns a separate signal: a late load cannot remount another page.
+    if (current === "policies" && !untracked(() => policies())) {
+      void import("./pages/Policies").then(policies.set).catch(onError);
+    } else if (["profiles", "dns", "providers"].includes(current) && !untracked(() => workspace())) {
+      void import("./pages/WorkspacePages").then(workspace.set).catch(onError);
+    } else if (["proxies", "logs", "connections"].includes(current) && !untracked(() => live())) {
+      void import("./pages/LivePages").then(live.set).catch(onError);
+    }
+    return () => { disposed = true; };
   });
   effect(() => {
     try {
-      const initial = JSON.parse(snapshot()) as ViewData;
-      const theme = initial.settings?.["app-theme"];
+      const theme = JSON.parse(allSettings())["app-theme"];
       if (theme === "light" || theme === "dark" || theme === "system") setColorScheme(theme);
     } catch {}
   });
   const showWindow = () => Window.orderFront();
   const revision = signal(0);
-  const data = computed<ViewData>(() => {
+  // 每次进入页面或手动刷新时换一个数据槽，轮询直接替换槽中数据，不保留首帧大列表。
+  const slot = computed(() => {
     revision();
-    // 切换页面时也重取一次快照：否则 data 一直停在第一次读取的旧值上，
-    // 进入页面会先看到一份过期的（甚至为空的）数据。
-    page();
+    const current = page();
+    let initial: ViewData;
     try {
-      return JSON.parse(snapshot()) as ViewData;
+      initial = JSON.parse(pageSnapshot(current));
     } catch {
-      return { running: false, port: "7890", mode: "rule", profiles: 0, policies: 0, dnsPolicies: 0, providers: 0, profileItems: [], dnsItems: [], dnsServerItems: [], providerItems: [], proxyItems: [], logItems: [], connectionItems: [] };
+      initial = { running: false, port: "7890", mode: "rule", profiles: 0, policies: 0, dnsPolicies: 0, providers: 0, profileItems: [], dnsItems: [], dnsServerItems: [], providerItems: [], proxyItems: [], logItems: [], connectionItems: [] };
     }
+    return { value: signal(initial), testMode: initial.testMode };
   });
+  const data = () => slot().value();
   const refresh = () => revision.update((n) => n + 1);
-  const live = signal<ViewData | null>(null);
+  effect(() => {
+    if (!hidden()) return;
+    const current = page();
+    if (current !== "logs" && current !== "connections" && current !== "proxies") return;
+    const target = slot();
+    if (target.testMode) return;
+    // Drop the live rows but keep the page mounted (dialogs, search, pause).
+    // A frozen list has its own reference, independent of this replacement.
+    target.value.update(prev => ({ ...prev, proxyItems: [], logItems: [], connectionItems: [] }));
+  });
+  // 只在进入首页时检测出口，不订阅轮询更新。
+  let networkPage = "";
   effect(() => {
     const current = page();
-    const searchingLogs = logsSearchActive();
-    const pausedConnections = connectionsPaused();
-    if (current !== "dashboard" && current !== "logs" && current !== "connections") return;
-    // 日志页搜索时停止自动刷新，结果保持静态直到用户修改关键词。
-    if (current === "logs" && searchingLogs) return;
-    // 连接页暂停期间不再轮询快照，页面展示并搜索冻结的快照。
-    if (current === "connections" && pausedConnections) return;
-    try {
-      if ((JSON.parse(snapshot()) as ViewData).testMode) return;
-    } catch {
-      return;
-    }
+    if (current !== "dashboard" || hidden()) return;
+    if (networkPage === current) return;
+    networkPage = current;
+    void detectNetwork(untracked(() => data().running));
+  });
+  let previousDemand: string = "";
+  effect(() => {
+    const current = demand();
+    const resuming = previousDemand === "hidden" || previousDemand === "paused";
+    previousDemand = current;
+    if (current !== "dashboard" && current !== "logs" && current !== "connections" && current !== "settings") return;
+    const target = slot();
+    if (target.testMode) return;
     // 轮询走异步快照：后端在后台 goroutine 序列化，UI 线程只做轻量的 JSON 解析。
     let stopped = false;
     let busy = false;
@@ -1336,30 +1310,24 @@ function App() {
       if (busy || stopped) return;
       busy = true;
       try {
-        const raw = await snapshotAsync();
-        if (!stopped) live.set(JSON.parse(raw) as ViewData);
+        const raw = await pageSnapshotAsync(current);
+        if (!stopped) target.value.set(JSON.parse(raw) as ViewData);
       } catch {} finally {
         busy = false;
       }
     };
-    void tick();
-    const timer = setInterval(() => { void tick(); }, 1000);
+    if (resuming) void tick();
+    const timer = setInterval(() => { void tick(); }, current === "settings" ? 2000 : 1000);
     return () => {
       stopped = true;
       clearInterval(timer);
-      live.set(null);
     };
   });
   // 代理页不做自动轮询：每次进入时分两步刷新。先用当前快照把节点显示出来，
   // 再让后端在后台重取一次内核数据（带 history 延迟），拿到后补上速度。
   effect(() => {
-    if (page() !== "proxies") return;
-    refresh();
-    let testMode = false;
-    try {
-      testMode = (JSON.parse(snapshot()) as ViewData).testMode === true;
-    } catch {}
-    if (testMode) return;
+    if (demand() !== "proxies") return;
+    if (untracked(() => slot().testMode)) return;
     let stopped = false;
     const timer = setTimeout(() => {
       void (async () => {
@@ -1374,32 +1342,32 @@ function App() {
       clearTimeout(timer);
     };
   });
-  // 设置页显示 RoverService 状态，应用外安装/卸载服务后需要自动刷新，
-  // 否则 data 只在 revision 变化时才重新取快照。仅在设置页打开期间轮询。
-  effect(() => {
-    if (page() !== "settings") return;
-    try {
-      if ((JSON.parse(snapshot()) as ViewData).testMode) return;
-    } catch {
-      return;
-    }
-    const timer = setInterval(refresh, 2000);
-    return () => clearInterval(timer);
-  });
-  const currentData = () => live() ?? data();
   const content = computed<any>(() => {
     const current = page();
-    if (current === "dashboard") return <DashboardPage data={currentData} onRefresh={() => { live.set(null); refresh(); }} />;
-    if (current === "policies") return <PoliciesPage />;
-    if (current === "proxies") return <ProxiesPage items={() => data().proxyItems} onRefresh={refresh} />;
-    if (current === "logs") return <LogsPage items={() => currentData().logItems} />;
-    if (current === "connections") return <ConnectionsPage items={() => currentData().connectionItems} />;
+    if (current === "dashboard") return <DashboardPage data={data} onRefresh={refresh} />;
     if (current === "settings") return <SettingsPage data={data} onSaved={refresh} />;
-    const d = data();
-    if (current === "profiles") return <ProfilesPage items={d.profileItems} />;
-    if (current === "dns") return <DnsPage items={d.dnsItems} servers={d.dnsServerItems} />;
-    if (current === "providers") return <ProvidersPage items={d.providerItems} />;
-    return <DashboardPage data={currentData} onRefresh={() => { live.set(null); refresh(); }} />;
+    if (current === "policies") {
+      const PoliciesPage = policies()?.PoliciesPage;
+      if (PoliciesPage) return <PoliciesPage />;
+    } else if (current === "proxies" || current === "logs" || current === "connections") {
+      const mod = live();
+      if (mod) {
+        const { ProxiesPage, LogsPage, ConnectionsPage } = mod;
+        if (current === "proxies") return <ProxiesPage items={() => data().proxyItems} onRefresh={refresh} />;
+        if (current === "logs") return <LogsPage items={() => data().logItems} />;
+        return <ConnectionsPage items={() => data().connectionItems} />;
+      }
+    } else {
+      const mod = workspace();
+      if (mod) {
+        const { ProfilesPage, DnsPage, ProvidersPage } = mod;
+        const d = data();
+        if (current === "profiles") return <ProfilesPage items={d.profileItems} />;
+        if (current === "dns") return <DnsPage items={d.dnsItems} servers={d.dnsServerItems} />;
+        return <ProvidersPage items={d.providerItems} />;
+      }
+    }
+    return <View class="flex-1 items-center justify-center">{failed() ? <Btn text="页面加载失败，重试" onPress={() => retry.update(n => n + 1)} /> : <Text>加载中…</Text>}</View>;
   });
   // 托盘由 Go 侧创建（macOS 使用模板图标自适应菜单栏明暗，Windows/Linux 直接使用图标），
   // 菜单里依赖界面状态的操作通过回调转发到这里执行。
@@ -1407,7 +1375,6 @@ function App() {
     const switchMode = (mode: string) => {
       try {
         setSetting("dashboard-mode", mode);
-        live.set(null);
         refresh();
       } catch {}
     };
@@ -1425,7 +1392,7 @@ function App() {
   });
   return (
     <View class="flex-1 flex-row bg-[#f3f4f6] dark:bg-[#0d1015]" style={{ position: "relative" }}>
-      <Sidebar page={page} onSelect={page.set} running={() => currentData().running} />
+      <Sidebar page={page} onSelect={page.set} running={() => data().running} />
       <View class="flex-1 flex-col" style={{ minWidth: 0, position: "relative" }}>
         <View class="flex-1" style={{ minWidth: 0 }}>
           {content()}

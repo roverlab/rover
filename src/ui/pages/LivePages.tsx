@@ -1,6 +1,7 @@
 import { computed, effect, Overlay, Scroll, signal, View } from "nsgo";
+import { connectionsPaused, logsPaused, logsSearchActive } from "../liveState";
 import { Icon, Spinner } from "nsgo/ui";
-import { runtimeAction, selectProxy, proxyLatency, setSetting, snapshot, snapshotAsync, closeConnection, closeAllConnections, saveProviderLogic, ruleSetGroups as fetchRuleSetGroups, policies as fetchPolicies, readKernelLog } from "app/rover";
+import { runtimeAction, selectProxy, proxyLatency, setSetting, allSettings, pageSnapshotAsync, closeConnection, closeAllConnections, saveProviderLogic, ruleSetGroups as fetchRuleSetGroups, policies as fetchPolicies, readKernelLog } from "app/rover";
 import { Btn, Card, Chip, EmptyState, InputBox, Modal, PAGE_BG, PageHeader, SearchInput, StatusDot, Text, isDark, mutedIcon, showToast } from "../ui";
 
 function formatBytes(value: any): string {
@@ -160,7 +161,7 @@ export function ProxiesPage(props: { items: () => Array<Record<string, any>>; on
   const sortBy = signal("default");
   const dark = isDark();
   try {
-    const s = JSON.parse(snapshot()).settings;
+    const s = JSON.parse(allSettings());
     layout.set(s?.["proxy-layout"] ?? "grid");
   } catch {}
   const groups = computed(() => proxyGroups(props.items()));
@@ -514,10 +515,6 @@ const MAX_MESSAGE_LENGTH = 4096;
 // 搜索完整 sing-box 日志文件时最多返回的匹配条数（从文件末尾向前扫描）。
 const MAX_LOG_SEARCH_RESULTS = 200;
 const LOG_SEARCH_DEBOUNCE_MS = 300;
-// 日志页正在搜索时置为 true，App 停止日志页的自动快照轮询。
-export const logsSearchActive = signal(false);
-// 暂停状态与快照放在模块级：父级每秒取快照重渲染页面时不会丢失暂停状态。
-const logsPaused = signal(false);
 const logsFrozen = signal<Array<Record<string, any>>>([]);
 const logsSnapshotAt = signal("");
 let logSearchRun = 0;
@@ -713,7 +710,7 @@ export function LogsPage(props: { items: () => Array<Record<string, any>> }) {
     if (!paused()) {
       // 冻结当前日志列表作为快照；之后的刷新不会改动快照内容。
       cancelLiveSearch();
-      frozen.set(props.items().map((item) => ({ ...item })));
+      frozen.set(props.items());
       snapshotAt.set(clockText());
       paused.set(true);
       return;
@@ -1035,7 +1032,6 @@ function mergeConnectionRules(existing: any, newRules: ExtractableRule[]): Recor
 }
 
 // 连接页暂停状态和快照放在模块级，父级重渲染时不会丢失；离开页面时重置。
-export const connectionsPaused = signal(false);
 const connectionsFrozen = signal<Array<Record<string, any>>>([]);
 const connectionsSnapshotAt = signal("");
 
@@ -1067,13 +1063,14 @@ export function ConnectionsPage(props: { items: () => Array<Record<string, any>>
   });
   // 暂停期间只读取冻结的快照，连接列表不再随后端刷新变化。
   const sourceItems = () => (paused() ? frozen() : props.items());
-  const filtered = () => {
+  const filtered = computed(() => {
     const needle = query().trim().toLowerCase();
-    return sourceItems().filter((item) => !needle || JSON.stringify(item).toLowerCase().includes(needle));
-  };
+    if (!needle) return sourceItems();
+    return sourceItems().filter((item) => JSON.stringify(item).toLowerCase().includes(needle));
+  });
   const togglePause = () => {
     if (!paused()) {
-      frozen.set(props.items().map((item) => ({ ...item })));
+      frozen.set(props.items());
       snapshotAt.set(clockText());
       paused.set(true);
       return;
@@ -1082,8 +1079,8 @@ export function ConnectionsPage(props: { items: () => Array<Record<string, any>>
     frozen.set([]);
     snapshotAt.set("");
   };
-  const totalDownload = () => filtered().reduce((sum, item) => sum + Number(item.download ?? 0), 0);
-  const totalUpload = () => filtered().reduce((sum, item) => sum + Number(item.upload ?? 0), 0);
+  const totalDownload = computed(() => filtered().reduce((sum, item) => sum + Number(item.download ?? 0), 0));
+  const totalUpload = computed(() => filtered().reduce((sum, item) => sum + Number(item.upload ?? 0), 0));
   const dialogRules = () => {
     const current = ruleDialog();
     return current ? extractConnectionRules(current) : [];
@@ -1104,7 +1101,7 @@ export function ConnectionsPage(props: { items: () => Array<Record<string, any>>
     void ensureRuleIndex(true);
     void (async () => {
       try {
-        const providers = (JSON.parse(await snapshotAsync()).providerItems ?? []) as Array<Record<string, any>>;
+        const providers = (JSON.parse(await pageSnapshotAsync("providers")).providerItems ?? []) as Array<Record<string, any>>;
         ruleProviders.set(providers.filter((provider) => String(provider.type ?? "") === "local"));
       } catch {
         ruleProviders.set([]);
