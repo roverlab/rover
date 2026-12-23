@@ -1,6 +1,6 @@
 name: Rover
 id: dev.nsgo.rover
-version: 1.0.6
+version: 1.0.7
 
 icon:
   png: assets/rover-icon.png
