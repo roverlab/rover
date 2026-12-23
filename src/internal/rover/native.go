@@ -706,6 +706,33 @@ func pageSnapshotAsync(_ context.Context, page string) (string, error) {
 	return pageSnapshot(page)
 }
 
+// Wait off the UI thread. The timeout also refreshes non-streamed dashboard
+// fields when the kernel is stopped. Never hold either lock while waiting.
+func nextLiveSnapshot(ctx context.Context, page string) (string, error) {
+	mu.Lock()
+	state := active
+	mu.Unlock()
+	if state == nil || state.runtime == nil {
+		return "", context.Canceled
+	}
+	r := state.runtime
+	r.mu.RLock()
+	current, scope, updates := r.activePage, r.pageCtx, r.updates
+	r.mu.RUnlock()
+	if current != page || scope == nil {
+		return "", context.Canceled
+	}
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-scope.Done():
+		return "", scope.Err()
+	case <-updates:
+	case <-time.After(time.Second):
+	}
+	return pageSnapshot(page)
+}
+
 func settingsOr(settings map[string]string, key, fallback string) string {
 	if value := settings[key]; value != "" {
 		return value
@@ -3998,7 +4025,7 @@ func appSetRuntimePage(page string) error {
 		go websocketLoop(ctx, state)
 	}
 	if page == "logs" || page == "connections" {
-		go refreshRuntime(state, false)
+		go livePageLoop(ctx, state, page)
 	}
 	return nil
 }
@@ -5081,6 +5108,7 @@ func init() {
 		"snapshotAsync":        appSnapshotAsync,
 		"pageSnapshot":         pageSnapshot,
 		"pageSnapshotAsync":    pageSnapshotAsync,
+		"nextLiveSnapshot":     nextLiveSnapshot,
 		"setSetting":           appSetSetting,
 		"saveSettings":         appSaveSettings,
 		"setAutoLaunch":        appSetAutoLaunchAsync,

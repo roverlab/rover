@@ -1,11 +1,13 @@
 package rover
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -93,6 +95,80 @@ func TestRuntimePageDemand(t *testing.T) {
 	refreshRuntime(active, false)
 	if len(r.logs) != 0 {
 		t.Fatal("log refresh after clear restored old records")
+	}
+}
+
+func TestLiveSnapshotWakeup(t *testing.T) {
+	setupPageSnapshot(t)
+	r := &runtimeData{}
+	active.runtime = r
+	r.setPage(t.Context(), "dashboard")
+	r.addTraffic(12, 34)
+	r.addTraffic(56, 78)
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	if raw, err := nextLiveSnapshot(ctx, "dashboard"); err != nil || !strings.Contains(raw, `"currentTraffic":{"up":56,"down":78`) {
+		t.Fatalf("lost buffered traffic: %v %s", err, raw)
+	}
+	r.refreshMu.Lock()
+	page := r.setPage(t.Context(), "logs")
+	active.logPath = filepath.Join(t.TempDir(), "live.log")
+	if err := os.WriteFile(active.logPath, []byte("first entry\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	go livePageLoop(page, active, "logs")
+	time.AfterFunc(30*time.Millisecond, r.refreshMu.Unlock)
+	if raw, err := nextLiveSnapshot(ctx, "logs"); err != nil || !strings.Contains(raw, "first entry") {
+		t.Fatalf("first refresh dropped: %v %s", err, raw)
+	}
+	r.setPage(t.Context(), "hidden")
+}
+
+func TestLiveSocketRetriesPromptly(t *testing.T) {
+	setupPageSnapshot(t)
+	active.running = true
+	active.runtime = &runtimeData{}
+	active.runtimeCtx = t.Context()
+	upgraded := make(chan struct{}, 1)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		upgrader := websocket.Upgrader{}
+		conn, err := upgrader.Upgrade(w, req, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+		select {
+		case upgraded <- struct{}{}:
+		default:
+		}
+	}))
+	defer s.Close()
+	if err := active.db.SetSetting("api-url", s.URL); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		trafficWebSocketLoop(ctx, active)
+		close(done)
+	}()
+	wait := func() {
+		t.Helper()
+		select {
+		case <-upgraded:
+		case <-time.After(2 * time.Second):
+			t.Fatal("traffic socket did not reconnect within a second")
+		}
+	}
+	wait()
+	wait()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("traffic socket kept retrying after shutdown")
 	}
 }
 

@@ -52,6 +52,34 @@ func freshState(t *testing.T) *rover.TestApp {
 	return st
 }
 
+func TestLiveFirstRows(t *testing.T) {
+	st := freshState(t)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/connections" {
+			http.NotFound(w, req)
+			return
+		}
+		time.Sleep(60 * time.Millisecond) // initial synchronous snapshot is empty
+		fmt.Fprint(w, `{"connections":[{"id":"1","host":"live.example"}]}`)
+	}))
+	t.Cleanup(s.Close)
+	if err := st.DB.SetSetting("api-url", s.URL); err != nil {
+		t.Fatal(err)
+	}
+	st.SetLogPath(filepath.Join(t.TempDir(), "sing-box.log"))
+	if err := os.WriteFile(st.LogPath(), []byte("INFO live log entry\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	st.EnableLiveDetails(t.Context())
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 760))
+	for _, step := range []struct{ page, row string }{{"logs", "log-row-0"}, {"connections", "connection-0"}, {"logs", "log-row-0"}} {
+		start := time.Now()
+		app.Press("id:nav-" + step.page)
+		app.WaitFor("id:"+step.row, 900*time.Millisecond)
+		t.Logf("%s first row: %v", step.page, time.Since(start))
+	}
+}
+
 func TestPolicyPageCreatesPolicy(t *testing.T) {
 	st := freshState(t)
 	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 760))

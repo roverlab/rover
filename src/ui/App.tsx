@@ -4,7 +4,7 @@ import { TitleBar } from "nsgo/base";
 import { Window } from "nsgo/desktop";
 import { Icon } from "nsgo/ui";
 import roverIcon from "./sidebar-icon.png";
-import { setRuntimePage } from "app/rover";
+import { setRuntimePage, nextLiveSnapshot } from "app/rover";
 import { logsSearchActive, logsPaused, connectionsPaused } from "./liveState";
 import { Btn, Card, InputBox, Modal, PAGE_BG, PanelTitle, SectionHeader, SelectField, Switch, Text, Toast, isDark, mutedIcon, showToast, toastText } from "./ui";
 import { WorldMap } from "./WorldMapView";
@@ -1237,7 +1237,6 @@ function App() {
     if (current === "connections" && connectionsPaused()) return "paused";
     return current;
   });
-  effect(() => { setRuntimePage(demand()); });
   effect(() => {
     const current = page();
     retry();
@@ -1295,32 +1294,32 @@ function App() {
     networkPage = current;
     void detectNetwork(untracked(() => data().running));
   });
-  let previousDemand: string = "";
   effect(() => {
     const current = demand();
-    const resuming = previousDemand === "hidden" || previousDemand === "paused";
-    previousDemand = current;
+    // Effects can run in either order on Windows. Activate before requesting a frame.
+    setRuntimePage(current);
     if (current !== "dashboard" && current !== "logs" && current !== "connections" && current !== "settings") return;
     const target = slot();
     if (target.testMode) return;
     // 轮询走异步快照：后端在后台 goroutine 序列化，UI 线程只做轻量的 JSON 解析。
     let stopped = false;
-    let busy = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = async () => {
-      if (busy || stopped) return;
-      busy = true;
+      if (stopped) return;
+      let delay = current === "settings" ? 2000 : 0;
       try {
-        const raw = await pageSnapshotAsync(current);
+        const raw = current === "settings" ? await pageSnapshotAsync(current) : await nextLiveSnapshot(current);
         if (!stopped) target.value.set(JSON.parse(raw) as ViewData);
-      } catch {} finally {
-        busy = false;
+      } catch {
+        delay = 1000;
       }
+      if (!stopped) timer = setTimeout(tick, delay);
     };
-    if (resuming) void tick();
-    const timer = setInterval(() => { void tick(); }, current === "settings" ? 2000 : 1000);
+    if (current === "settings") timer = setTimeout(tick, 2000);
+    else void tick();
     return () => {
       stopped = true;
-      clearInterval(timer);
+      if (timer !== undefined) clearTimeout(timer);
     };
   });
   // 代理页不做自动轮询：每次进入时分两步刷新。先用当前快照把节点显示出来，

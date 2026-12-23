@@ -47,6 +47,7 @@ type runtimeData struct {
 	activePage      string
 	pageCtx         context.Context
 	cancelPage      context.CancelFunc
+	updates         chan struct{}
 	refreshMu       sync.Mutex
 	connectionsWSAt time.Time
 	lastError       string
@@ -113,6 +114,17 @@ func (r *runtimeData) publish(ctx context.Context, p, c, l []map[string]any, e s
 	if fetched && r.connectionsWSAt.Before(started) {
 		r.connections, r.lastError = c, e
 	}
+	if r.activePage == "logs" || r.activePage == "connections" {
+		r.notifyLocked()
+	}
+}
+
+// Coalesce bursts without losing an update published before the UI starts waiting.
+func (r *runtimeData) notifyLocked() {
+	select {
+	case r.updates <- struct{}{}:
+	default:
+	}
 }
 
 // setConnections replaces only the connection list. The connections WebSocket
@@ -122,6 +134,7 @@ func (r *runtimeData) setConnections(ctx context.Context, c []map[string]any) {
 	r.mu.Lock()
 	if ctx.Err() == nil {
 		r.connections, r.connectionsWSAt, r.lastError = c, time.Now(), ""
+		r.notifyLocked()
 	}
 	r.mu.Unlock()
 }
@@ -137,6 +150,7 @@ func (r *runtimeData) setPage(parent context.Context, page string) context.Conte
 	}
 	r.activePage = page
 	r.pageCtx, r.cancelPage = context.WithCancel(parent)
+	r.updates = make(chan struct{}, 1)
 	if page != "proxies" && page != "profiles" {
 		r.proxies = nil
 	}
@@ -150,6 +164,9 @@ func (r *runtimeData) addTraffic(up, down int64) {
 	defer r.mu.Unlock()
 	now := time.Now().UnixMilli()
 	r.currentTraffic = trafficPoint{Up: up, Down: down, Time: now}
+	if r.activePage == "dashboard" {
+		r.notifyLocked()
+	}
 	r.totalTraffic.Up += up
 	r.totalTraffic.Down += down
 	r.trafficHistory = append(r.trafficHistory, r.currentTraffic)
@@ -411,7 +428,7 @@ func initRuntime(state *appState, binary string) {
 	state.runtime = &runtimeData{}
 	state.runtimeCtx, state.runtimeCancel = context.WithCancel(context.Background())
 	go runtimeLoop(state)
-	go trafficWebSocketLoop(state)
+	go trafficWebSocketLoop(state.runtimeCtx, state)
 	go maintenanceLoop(state)
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
@@ -431,17 +448,14 @@ func initRuntime(state *appState, binary string) {
 	}()
 }
 
-func trafficWebSocketLoop(state *appState) {
-	for {
-		if state.runtimeCtx.Err() != nil {
-			return
-		}
+func trafficWebSocketLoop(ctx context.Context, state *appState) {
+	for ctx.Err() == nil {
 		if kernelRunning(state) {
-			openTrafficWebSocket(state)
+			openTrafficWebSocket(ctx, state)
 		}
 		select {
-		case <-time.After(5 * time.Second):
-		case <-state.runtimeCtx.Done():
+		case <-time.After(time.Second):
+		case <-ctx.Done():
 			return
 		}
 	}
@@ -453,25 +467,40 @@ func websocketLoop(ctx context.Context, state *appState) {
 			openConnectionsWebSocket(ctx, state)
 		}
 		select {
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Second):
 		case <-ctx.Done():
 			return
 		}
 	}
 }
 func runtimeLoop(state *appState) {
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ticker.C:
 			syncKernelStatus(state, false)
-			refreshRuntime(state, false)
 		case <-state.runtimeCtx.Done():
 			return
 		}
 	}
 }
+
+// Page collection must not wait for service/process probes. Queue the first
+// refresh behind a cancelled reader instead of dropping it via TryLock.
+func livePageLoop(ctx context.Context, state *appState, page string) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		refreshPage(state, page, ctx, false)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 func refreshRuntime(state *appState, manual bool) {
 	if state == nil || state.runtime == nil {
 		return
@@ -480,6 +509,11 @@ func refreshRuntime(state *appState, manual bool) {
 	r.mu.RLock()
 	page, ctx := r.activePage, r.pageCtx
 	r.mu.RUnlock()
+	refreshPage(state, page, ctx, manual)
+}
+
+func refreshPage(state *appState, page string, ctx context.Context, manual bool) {
+	r := state.runtime
 	if ctx == nil || ctx.Err() != nil {
 		return
 	}
@@ -487,11 +521,7 @@ func refreshRuntime(state *appState, manual bool) {
 	if page != "logs" && page != "connections" && !(manual && (page == "proxies" || page == "profiles")) {
 		return
 	}
-	if manual {
-		r.refreshMu.Lock()
-	} else if !r.refreshMu.TryLock() {
-		return
-	}
+	r.refreshMu.Lock()
 	defer r.refreshMu.Unlock()
 	if ctx.Err() != nil {
 		return
@@ -1338,7 +1368,7 @@ func runtimeCloseConnection(state *appState, id string) error {
 func runtimeCloseAllConnections(state *appState) error {
 	return apiRequest(state, http.MethodDelete, "/connections", nil)
 }
-func openTrafficWebSocket(state *appState) {
+func openTrafficWebSocket(ctx context.Context, state *appState) {
 	settings := runtimeSettings(state)
 	raw := strings.TrimRight(clashAPIURL(settings), "/")
 	u, err := url.Parse(raw)
@@ -1356,12 +1386,15 @@ func openTrafficWebSocket(state *appState) {
 		q.Set("token", secret)
 		u.RawQuery = q.Encode()
 	}
-	conn, _, err := websocket.DefaultDialer.Dial(u.String(), nil)
+	conn, _, err := websocket.DefaultDialer.DialContext(ctx, u.String(), nil)
 	if err != nil {
 		return
 	}
 	defer conn.Close()
-	for {
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	for ctx.Err() == nil {
+		_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
 		_, message, err := conn.ReadMessage()
 		if err != nil {
 			return
@@ -1402,6 +1435,7 @@ func openConnectionsWebSocket(ctx context.Context, state *appState) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	for ctx.Err() == nil {
+		_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
 		_, message, err := conn.ReadMessage()
 		if err != nil {
 			return
