@@ -23,6 +23,7 @@ func TestVisualBaseline(t *testing.T) {
 		{"profiles", "visual/profiles.png"},
 		{"logs", "visual/logs.png"},
 		{"connections", "visual/connections.png"},
+		{"stats", "visual/stats.png"},
 		{"policies", "visual/policies.png"},
 		{"dns", "visual/dns-policies.png"},
 		{"providers", "visual/rule-providers.png"},
@@ -32,7 +33,7 @@ func TestVisualBaseline(t *testing.T) {
 		app.Press("id:nav-" + page.id)
 		app.WaitFor("id:"+map[string]string{
 			"dashboard": "dashboard-toggle", "proxies": "proxies-test-all", "profiles": "profiles-add", "logs": "logs-search",
-			"connections": "connections-search", "policies": "open-create", "dns": "dns-add", "providers": "providers-add", "settings": "settings-port",
+			"connections": "connections-search", "stats": "stats-empty", "policies": "open-create", "dns": "dns-add", "providers": "providers-add", "settings": "settings-port",
 		}[page.id], 5*time.Second)
 		if page.id == "dashboard" {
 			app.WaitFor("id:dashboard-traffic", 5*time.Second)

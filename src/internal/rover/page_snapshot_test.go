@@ -31,10 +31,10 @@ func setupPageSnapshot(t testing.TB) {
 func TestPageSnapshot(t *testing.T) {
 	setupPageSnapshot(t)
 	pages := map[string][]string{
-		"dashboard": {"profiles", "policies", "mode", "service", "systemProxy", "tunMode", "runtimeError", "trafficHistory", "currentTraffic", "totalTraffic"},
+		"dashboard": {"profiles", "policies", "mode", "service", "systemProxy", "tunMode", "runtimeError", "trafficHistory", "currentTraffic", "totalTraffic", "todayTraffic"},
 		"settings":  {"service", "systemProxy", "tunMode", "appVersion"},
 		"logs":      {"logItems"}, "connections": {"connectionItems"}, "proxies": {"proxyItems"},
-		"profiles": {"profileItems"}, "providers": {"providerItems"}, "dns": {"dnsItems", "dnsServerItems"}, "policies": {},
+		"profiles": {"profileItems"}, "providers": {"providerItems"}, "dns": {"dnsItems", "dnsServerItems"}, "policies": {}, "stats": {},
 	}
 	check := func() {
 		raw, err := appSnapshot()

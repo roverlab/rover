@@ -23,90 +23,105 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"roverlab.dev/rover/nsgo-tsx-rover/internal/stats"
 )
 
-// appBackground reports whether the main window is hidden in the tray. While
-// set, every UI-only producer pauses: nothing renders, so polling the kernel
-// status, probing RoverService, and streaming traffic samples is pure waste.
-// maintenanceLoop (subscriptions, log rotation) keeps running either way.
+// appBackground reports whether the main window is hidden in the tray.
+//
+// 进入托盘的任务分两类：
+//   - 全局任务（不受托盘影响）：订阅自动更新、规则集自动更新、日志归档/清理/
+//     超限轮转（schedulerLoop），统计数据采集（statsWebSocketLoop）。
+//   - UI 任务：其余全部循环任务与一次性任务（内核/服务状态探测、实时流量曲线、
+//     连接页与日志页轮询、页面快照刷新、帧冻结看门狗、首屏内存回收等）。进入
+//     托盘即暂停或中止，回到前台后恢复。
 var appBackground atomic.Bool
+
+var (
+	uiMu     sync.Mutex
+	uiNotify = make(chan struct{})
+)
+
+// uiTransition returns a channel closed on the next foreground/background flip.
+func uiTransition() <-chan struct{} {
+	uiMu.Lock()
+	defer uiMu.Unlock()
+	return uiNotify
+}
+
+func uiBroadcast() {
+	uiMu.Lock()
+	close(uiNotify)
+	uiNotify = make(chan struct{})
+	uiMu.Unlock()
+}
+
+// waitForeground blocks a UI loop while the window is in the tray and wakes it
+// on restore. It returns false if ctx ends first.
+func waitForeground(ctx context.Context) bool {
+	for appBackground.Load() {
+		ch := uiTransition()
+		if !appBackground.Load() {
+			return ctx.Err() == nil
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return ctx.Err() == nil
+}
+
+// sleepForeground is a tray-aware sleep for UI tasks: it returns false as soon
+// as the window enters the tray or ctx ends, so one-shot work aborts cleanly.
+func sleepForeground(ctx context.Context, d time.Duration) bool {
+	for {
+		if ctx.Err() != nil || appBackground.Load() {
+			return false
+		}
+		ch := uiTransition()
+		if ctx.Err() != nil || appBackground.Load() {
+			return false
+		}
+		timer := time.NewTimer(d)
+		select {
+		case <-timer.C:
+			timer.Stop()
+			return ctx.Err() == nil && !appBackground.Load()
+		case <-ch:
+			timer.Stop()
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		}
+	}
+}
 
 // onAppLifecycle flips the background flag from the Root lifecycle effect and
 // re-probes the kernel status once when the window comes back, so the first
 // snapshot after a tray restore reports fresh 运行中 state immediately.
 func onAppLifecycle(background bool) {
 	appBackground.Store(background)
+	uiBroadcast()
+	if background {
+		return
+	}
 	mu.Lock()
 	state := active
 	mu.Unlock()
 	if state == nil || state.runtime == nil {
 		return
 	}
-	if background {
-		// Baseline the kernel's cumulative counters once, then the per-minute
-		// maintenance tick reconciles deltas so 累计流量 keeps counting.
-		go reconcileTrayTraffic(state, true)
-	} else {
-		// Off the scope goroutine: both calls do network I/O.
-		go func() {
-			reconcileTrayTraffic(state, false)
-			syncKernelStatus(state, true)
-		}()
-	}
-}
-
-// reconcileTrayTraffic reads the kernel's cumulative traffic counters via one
-// GET /connections and credits the delta to totalTraffic. With baseline=true
-// it only records the starting point. This keeps 仪表盘累计流量 accurate while
-// the per-second /traffic WebSocket is paused in the tray, at the cost of one
-// HTTP request per maintenance tick.
-func reconcileTrayTraffic(state *appState, baseline bool) {
-	if state == nil || state.runtime == nil {
-		return
-	}
-	settings := runtimeSettings(state)
-	base := strings.TrimRight(clashAPIURL(settings), "/")
-	req, err := http.NewRequest(http.MethodGet, base+"/connections", nil)
-	if err != nil {
-		return
-	}
-	if secret := settings["api-secret"]; secret != "" {
-		req.Header.Set("Authorization", "Bearer "+secret)
-	}
-	ctx, cancel := context.WithTimeout(state.runtimeCtx, 5*time.Second)
-	defer cancel()
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req.WithContext(ctx))
-	if err != nil {
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return
-	}
-	var payload struct {
-		UploadTotal   int64 `json:"uploadTotal"`
-		DownloadTotal int64 `json:"downloadTotal"`
-	}
-	if json.NewDecoder(resp.Body).Decode(&payload) != nil {
-		return
-	}
-	now := time.Now().UnixMilli()
-	r := state.runtime
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if baseline || !r.trayAccountedLive {
-		r.trayAccounted = trafficPoint{Up: payload.UploadTotal, Down: payload.DownloadTotal, Time: now}
-		r.trayAccountedLive = true
-		return
-	}
-	// Counters only ever grow unless the kernel restarted; rebase silently.
-	if payload.UploadTotal < r.trayAccounted.Up || payload.DownloadTotal < r.trayAccounted.Down {
-		r.trayAccounted = trafficPoint{Up: payload.UploadTotal, Down: payload.DownloadTotal, Time: now}
-		return
-	}
-	r.totalTraffic.Up += payload.UploadTotal - r.trayAccounted.Up
-	r.totalTraffic.Down += payload.DownloadTotal - r.trayAccounted.Down
-	r.trayAccounted = trafficPoint{Up: payload.UploadTotal, Down: payload.DownloadTotal, Time: now}
+	// Off the scope goroutine: the calls do network I/O. Refresh the shared
+	// RoverService cache first so the restored snapshot and the kernel probe
+	// read fresh service state instead of pre-tray values.
+	go func() {
+		if state.runtime != nil {
+			state.runtime.refreshServiceStatus()
+		}
+		syncKernelStatus(state, true)
+	}()
 }
 
 const (
@@ -138,14 +153,11 @@ type runtimeData struct {
 	lastError       string
 	service         map[string]any
 	serviceAt       time.Time
-	serviceBusy     bool
-	currentTraffic  trafficPoint
-	totalTraffic    trafficPoint
-	trafficHistory  []trafficPoint
-	// trayAccounted tracks the kernel's cumulative traffic counters already
-	// credited to totalTraffic while the /traffic stream is paused (tray).
-	trayAccounted     trafficPoint
-	trayAccountedLive bool
+	serviceProbeMu  sync.Mutex
+	// currentTraffic / trafficHistory are 界面实时曲线缓存：只由前台 /traffic
+	// 推送驱动，窗口隐藏时暂停。累计与今日总量一律读全局统计库。
+	currentTraffic trafficPoint
+	trafficHistory []trafficPoint
 }
 
 func (r *runtimeData) snapshot() (p, c, l []map[string]any, e string) {
@@ -160,35 +172,58 @@ func recordsOrEmpty(rows []map[string]any) []map[string]any {
 	}
 	return rows
 }
-func (r *runtimeData) trafficSnapshot() (trafficPoint, trafficPoint, []trafficPoint) {
+func (r *runtimeData) trafficSnapshot() (trafficPoint, []trafficPoint) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	history := append([]trafficPoint{}, r.trafficHistory...)
-	return r.currentTraffic, r.totalTraffic, history
+	return r.currentTraffic, history
 }
 
-// serviceStaleAfter 是 RoverService 状态缓存的最长有效期。设置页每次取快照时，
-// 超过这个时间就在后台重新检查，这样应用外安装/卸载服务后状态会很快更新。
+// serviceStaleAfter 是 RoverService 状态缓存的最长有效期。前台期间 runtimeLoop
+// 每秒检查缓存，过期就通过 refreshServiceAsync 刷新；设置页快照也走同一入口，
+// 应用外安装/卸载服务后状态会很快更新。
 const serviceStaleAfter = 2 * time.Second
 
-// refreshServiceAsync 在缓存过期时于后台重新检查 RoverService 状态，不阻塞调用方
-// （serviceStatus 最长会等待 3 秒的管道超时）。同一时间只会有一个检查在运行。
-func (r *runtimeData) refreshServiceAsync() {
+// storeServiceStatus 写入缓存结果并记录时间戳；调用方需持有 serviceProbeMu。
+func (r *runtimeData) storeServiceStatus(status map[string]any) {
 	r.mu.Lock()
-	if r.serviceBusy || time.Since(r.serviceAt) < serviceStaleAfter {
-		r.mu.Unlock()
+	r.service = status
+	r.serviceAt = time.Now()
+	r.mu.Unlock()
+}
+
+// refreshServiceStatus 同步探测一次 RoverService 并更新共享缓存。恢复前台时
+// 用它立即拿到新状态再探测内核。
+func (r *runtimeData) refreshServiceStatus() map[string]any {
+	r.serviceProbeMu.Lock()
+	defer r.serviceProbeMu.Unlock()
+	status := serviceStatus()
+	r.storeServiceStatus(status)
+	return status
+}
+
+// refreshServiceAsync 在缓存过期时于后台重新检查 RoverService 状态，不阻塞调用方。
+// 同一时间只会有一个探测在运行：内核探测（probeKernelStatus）直接读这份缓存，
+// 不再单独请求 /singbox/status。
+func (r *runtimeData) refreshServiceAsync() {
+	if r.serviceFresh() || !r.serviceProbeMu.TryLock() {
 		return
 	}
-	r.serviceBusy = true
-	r.mu.Unlock()
+	if r.serviceFresh() {
+		r.serviceProbeMu.Unlock()
+		return
+	}
 	go func() {
+		defer r.serviceProbeMu.Unlock()
 		status := serviceStatus()
-		r.mu.Lock()
-		r.service = status
-		r.serviceAt = time.Now()
-		r.serviceBusy = false
-		r.mu.Unlock()
+		r.storeServiceStatus(status)
 	}()
+}
+
+func (r *runtimeData) serviceFresh() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return time.Since(r.serviceAt) < serviceStaleAfter
 }
 
 // API and log readers transfer ownership. Published batches are immutable:
@@ -256,8 +291,6 @@ func (r *runtimeData) addTraffic(up, down int64) {
 	if r.activePage == "dashboard" {
 		r.notifyLocked()
 	}
-	r.totalTraffic.Up += up
-	r.totalTraffic.Down += down
 	r.trafficHistory = append(r.trafficHistory, r.currentTraffic)
 	if len(r.trafficHistory) > 40 {
 		r.trafficHistory = r.trafficHistory[len(r.trafficHistory)-40:]
@@ -346,22 +379,36 @@ func probeKernelStatus(state *appState) kernelProbeResult {
 	mu.Lock()
 	binary := state.binaryPath
 	skipService := state.skipServiceProbe
+	r := state.runtime
 	mu.Unlock()
-	if !skipService {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		singbox, err := (serviceClient{}).request(ctx, http.MethodGet, "/singbox/status", nil)
-		cancel()
-		if err == nil && singbox["running"] == true {
+	if !skipService && r != nil {
+		// 复用 refreshServiceAsync 维护的 /status 结果（serviceStatus 已同时
+		// 查过 /singbox/status），内核探测不再自己请求 RoverService。
+		var (
+			running   bool
+			startTime float64
+			startOK   bool
+			pid       float64
+			pidOK     bool
+		)
+		r.mu.RLock()
+		if status := r.service; status["singboxRunning"] == true {
+			running = true
+			startTime, startOK = runtimeNumber(status["singboxStartTime"])
+			pid, pidOK = runtimeNumber(status["singboxPid"])
+		}
+		r.mu.RUnlock()
+		if running {
 			result := kernelProbeResult{running: true}
-			if value, ok := runtimeNumber(singbox["startTime"]); ok && value > 0 {
-				if value > 1e12 {
-					result.startedAt = int64(value)
+			if startOK && startTime > 0 {
+				if startTime > 1e12 {
+					result.startedAt = int64(startTime)
 				} else {
-					result.startedAt = int64(value * 1000)
+					result.startedAt = int64(startTime * 1000)
 				}
 			}
-			if value, ok := runtimeNumber(singbox["pid"]); ok && value > 0 {
-				result.pid = int(value)
+			if pidOK && pid > 0 {
+				result.pid = int(pid)
 			}
 			return result
 		}
@@ -471,6 +518,13 @@ func shutdownRuntime(state *appState) {
 	if state.runtimeCancel != nil {
 		state.runtimeCancel()
 	}
+	// 退出前把当前分钟的桶和账本落盘，别丢掉最后一分钟。
+	if state.statsDB != nil {
+		if err := state.statsDB.Flush(); err != nil {
+			appendAppEvent(state, "warn", "Stats", "统计数据落盘失败: "+err.Error())
+		}
+		_ = state.statsDB.Close()
+	}
 	if lightweightModeEnabled(state) {
 		detachPortKernel(state)
 		return
@@ -514,43 +568,35 @@ func initRuntime(state *appState, binary string) {
 	state.configPath = filepath.Join(filepath.Dir(state.db.Path()), "config.json")
 	state.logPath = filepath.Join(filepath.Dir(state.db.Path()), "sing-box.log")
 	state.logLineSnapshot = countFileLines(state.logPath)
+	// 统计库与数据库同目录，SQLite 落盘。目录打不开就退回内存模式，统计页
+	// 照常有数据，只是关掉应用后不保留历史。
+	statsDir := filepath.Join(filepath.Dir(state.db.Path()), "stats")
+	if statsDB, err := stats.Open(statsDir); err != nil {
+		appendAppEvent(state, "warn", "Stats", "统计库打开失败，改用内存模式: "+err.Error())
+		state.statsDB = stats.NewMemory()
+	} else {
+		state.statsDB = statsDB
+	}
 	state.runtime = &runtimeData{}
 	state.runtimeCtx, state.runtimeCancel = context.WithCancel(context.Background())
+	// 启动即刷新一次 RoverService 缓存；之后 runtimeLoop 在缓存过期时刷新，
+	// 内核探测直接复用这份结果。
+	state.runtime.refreshServiceAsync()
 	go runtimeLoop(state)
 	go trafficWebSocketLoop(state.runtimeCtx, state)
-	go maintenanceLoop(state)
-	go func() {
-		ticker := time.NewTicker(15 * time.Second)
-		defer ticker.Stop()
-		for {
-			// Tray: the service panel is not visible; skip the probe to
-			// keep the tray-resident process truly idle.
-			if appBackground.Load() {
-				select {
-				case <-state.runtimeCtx.Done():
-					return
-				case <-ticker.C:
-				}
-				continue
-			}
-			status := serviceStatus()
-			state.runtime.mu.Lock()
-			state.runtime.service = status
-			state.runtime.serviceAt = time.Now()
-			state.runtime.mu.Unlock()
-			select {
-			case <-state.runtimeCtx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
-	}()
+	// 全局任务：流量统计采集独立于界面，窗口在托盘或后台时持续记录；
+	// schedulerLoop 负责订阅/规则集定时更新与日志归档轮转，不受托盘影响。
+	go statsWebSocketLoop(state.runtimeCtx, state)
+	go schedulerLoop(state)
 }
 
 func trafficWebSocketLoop(ctx context.Context, state *appState) {
 	for ctx.Err() == nil {
-		// Tray: nobody renders the traffic chart, keep the pipe closed.
-		if !appBackground.Load() && kernelRunning(state) {
+		// UI 任务：托盘时无实时曲线可画，阻塞等待回到前台，期间不再重连。
+		if !waitForeground(ctx) {
+			return
+		}
+		if kernelRunning(state) {
 			openTrafficWebSocket(ctx, state)
 		}
 		select {
@@ -563,6 +609,10 @@ func trafficWebSocketLoop(ctx context.Context, state *appState) {
 
 func websocketLoop(ctx context.Context, state *appState) {
 	for ctx.Err() == nil {
+		// UI 任务：连接列表只在窗口可见时刷新。
+		if !waitForeground(ctx) {
+			return
+		}
 		if kernelRunning(state) {
 			openConnectionsWebSocket(ctx, state)
 		}
@@ -573,19 +623,85 @@ func websocketLoop(ctx context.Context, state *appState) {
 		}
 	}
 }
+
+// statsWebSocketLoop 为流量统计维护一条常驻 /connections WebSocket：每秒读一
+// 次全量连接快照，对每条连接的累计上传/下载做差值后记入分钟桶。与连接页的
+// websocketLoop 互不影响（两者都是只读订阅）。
+//
+// 这条订阅与界面无关：窗口在托盘或后台时同样保持运行，统计库才会连续；只有
+// 统计页自己读库，不看这里的实时快照。
+func statsWebSocketLoop(ctx context.Context, state *appState) {
+	for ctx.Err() == nil {
+		// 内核没跑的时候没有快照可收，但分钟边界照样要推进，否则上一分钟
+		// 的桶会一直留在内存里。
+		statsTick(state)
+		if kernelRunning(state) {
+			openStatsWebSocket(ctx, state)
+		}
+		select {
+		case <-time.After(time.Second):
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func openStatsWebSocket(ctx context.Context, state *appState) {
+	settings := runtimeSettings(state)
+	raw := strings.TrimRight(clashAPIURL(settings), "/")
+	u, err := url.Parse(raw)
+	if err != nil {
+		return
+	}
+	if u.Scheme == "https" {
+		u.Scheme = "wss"
+	} else {
+		u.Scheme = "ws"
+	}
+	u.Path = "/connections"
+	if secret := settings["api-secret"]; secret != "" {
+		q := u.Query()
+		q.Set("token", secret)
+		u.RawQuery = q.Encode()
+	}
+	conn, _, err := websocket.DefaultDialer.DialContext(ctx, u.String(), nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	for ctx.Err() == nil {
+		_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
+		_, message, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var payload map[string]any
+		if json.Unmarshal(message, &payload) != nil {
+			continue
+		}
+		// 只认带连接明细的快照；没有 connections 的消息（比如只有
+		// up/down 的纯总量消息）没有归因信息，直接忽略。
+		if _, ok := payload["connections"]; ok {
+			statsIngest(state, payload)
+		}
+	}
+}
 func runtimeLoop(state *appState) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	for {
+	for state.runtimeCtx.Err() == nil {
+		// UI 任务：内核与服务状态只服务界面展示，托盘期间阻塞等待。
+		if !waitForeground(state.runtimeCtx) {
+			return
+		}
+		if state.runtime != nil {
+			state.runtime.refreshServiceAsync()
+		}
+		syncKernelStatus(state, false)
 		select {
 		case <-ticker.C:
-			// The running indicator only feeds the dashboard; probing it
-			// (process check + HTTP request) every second in the tray is
-			// pure waste. onAppLifecycle force-syncs once on restore.
-			if appBackground.Load() {
-				continue
-			}
-			syncKernelStatus(state, false)
 		case <-state.runtimeCtx.Done():
 			return
 		}
@@ -598,6 +714,10 @@ func livePageLoop(ctx context.Context, state *appState, page string) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
+		// UI 任务：日志/连接页轮询在托盘期间暂停，回前台后恢复。
+		if !waitForeground(ctx) {
+			return
+		}
 		refreshPage(state, page, ctx, false)
 		select {
 		case <-ctx.Done():
@@ -619,6 +739,9 @@ func refreshRuntime(state *appState, manual bool) {
 }
 
 func refreshPage(state *appState, page string, ctx context.Context, manual bool) {
+	if appBackground.Load() {
+		return
+	}
 	r := state.runtime
 	if ctx == nil || ctx.Err() != nil {
 		return
@@ -1500,9 +1623,17 @@ func openTrafficWebSocket(ctx context.Context, state *appState) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	for ctx.Err() == nil {
+		if appBackground.Load() {
+			return
+		}
 		_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
 		_, message, err := conn.ReadMessage()
 		if err != nil {
+			return
+		}
+		// 托盘里没有界面展示实时曲线，断开这条仅服务界面的流即可；
+		// 统计数据由全局 statsWebSocketLoop 持续写入统计库，与此无关。
+		if appBackground.Load() {
 			return
 		}
 		var payload struct {
@@ -1541,18 +1672,20 @@ func openConnectionsWebSocket(ctx context.Context, state *appState) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	for ctx.Err() == nil {
+		// UI 任务：连接列表只服务连接页，进入托盘即断开，不刷新后台列表。
+		if appBackground.Load() {
+			return
+		}
 		_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
 		_, message, err := conn.ReadMessage()
 		if err != nil {
 			return
 		}
+		if appBackground.Load() {
+			return
+		}
 		var payload map[string]any
 		if json.Unmarshal(message, &payload) != nil {
-			continue
-		}
-		if traffic, ok := payload["up"].(float64); ok {
-			down, _ := payload["down"].(float64)
-			state.runtime.addTraffic(int64(traffic), int64(down))
 			continue
 		}
 		items, ok := payload["connections"].([]any)

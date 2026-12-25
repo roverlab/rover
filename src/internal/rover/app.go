@@ -44,7 +44,8 @@ func Root(cx *core.Scope, tsxRoot func(*core.Scope) core.Node, trayIcon []byte) 
 		stopReclaim()
 		if cx.Env().Lifecycle() == core.LifecycleBackground {
 			// Tray: pause every UI-only producer (kernel probe, service
-			// probe, traffic stream). FreeOSMemory returns idle Go heap
+			// probe, live traffic stream; 统计采集与定时任务仍全局运行).
+			// FreeOSMemory returns idle Go heap
 			// pages to the OS; the working-set trim evicts the ~30MB of
 			// UI-only pages the tick will never touch again. Without it
 			// they stay resident and tray WS sits at ~60MB instead of
@@ -113,6 +114,17 @@ func Main(root func(*core.Scope) core.Node, width, height core.Points) {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// 同一份数据目录只允许一个实例：两个进程同时订阅内核并写同一个统计库
+	// 会把流量重复记一遍，还会互相覆盖连接账本。托盘常驻时再启动一次很容
+	// 易走到这里，拿不到锁就提示用户从托盘打开已有窗口。
+	acquired, err := acquireInstanceLock(path)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if !acquired {
+		notifyAlreadyRunning()
+		return
+	}
 	db, err := store.Open(path, "")
 	if err != nil {
 		log.Fatal(err)
@@ -162,7 +174,14 @@ func Main(root func(*core.Scope) core.Node, width, height core.Points) {
 		node := root(cx)
 		// Wait until the initial TSX mount is complete. FreeOSMemory already
 		// runs a GC; never force another one on subsequent renders or polls.
-		reclaim.Do(func() { time.AfterFunc(3*time.Second, debug.FreeOSMemory) })
+		// UI one-shot task: skip if the window already went to the tray.
+		reclaim.Do(func() {
+			time.AfterFunc(3*time.Second, func() {
+				if !appBackground.Load() {
+					debug.FreeOSMemory()
+				}
+			})
+		})
 		return node
 	}, nsgo.WindowSize(width, height), nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 	appendAppEvent(state, "info", "App", "关闭应用")

@@ -1,6 +1,7 @@
 package rover
 
 import (
+	"context"
 	"runtime/debug"
 	"sync/atomic"
 	"time"
@@ -66,18 +67,26 @@ func startFrameWatchdog(cx *core.Scope, window *core.Window) {
 			// waiting for the background scavenger.
 			debug.FreeOSMemory()
 		}()
-		// Let the restored shell fetch its snapshot and repaint once.
-		time.Sleep(1200 * time.Millisecond)
+		// Let the restored shell fetch its snapshot and repaint once. Sleeps are
+		// tray-aware: if the window goes back to the tray mid-cycle, abort so a
+		// late resize/hide-show kick never acts on a hidden window.
+		if !sleepForeground(context.Background(), 1200*time.Millisecond) {
+			return
+		}
 		a, ok := cap.hash()
 		if !ok {
 			return
 		}
-		time.Sleep(1500 * time.Millisecond)
+		if !sleepForeground(context.Background(), 1500*time.Millisecond) {
+			return
+		}
 		b, ok := cap.hash()
 		if !ok || b != a {
 			return
 		}
-		time.Sleep(1500 * time.Millisecond)
+		if !sleepForeground(context.Background(), 1500*time.Millisecond) {
+			return
+		}
 		c, ok := cap.hash()
 		if !ok || c != b {
 			return
@@ -87,18 +96,28 @@ func startFrameWatchdog(cx *core.Scope, window *core.Window) {
 			frameWatchdogLog(cx, "resize 强制刷新成功，窗口恢复重绘")
 			return
 		}
+		if appBackground.Load() {
+			return
+		}
 		// Hide/show walks the same WM_SHOWWINDOW route that opens the frame
 		// gate after a normal tray restore. Window methods touch signals,
 		// so they are posted back to the scope goroutine.
 		cx.Post(func() { window.Hide() })
-		time.Sleep(400 * time.Millisecond)
+		if !sleepForeground(context.Background(), 400*time.Millisecond) {
+			return
+		}
 		cx.Post(func() { window.Show() })
 		if watchedRecovery(cap, c, 10*time.Second) {
 			frameWatchdogLog(cx, "hide/show 强制刷新成功，窗口恢复重绘")
 			return
 		}
+		if appBackground.Load() {
+			return
+		}
 		frameWatchdogLog(cx, "已执行强制刷新，10 秒内未见画面变化；画面静止不代表未恢复，稍后自动复查")
-		time.Sleep(60 * time.Second)
+		if !sleepForeground(context.Background(), 60*time.Second) {
+			return
+		}
 		if d, ok := cap.hash(); ok && d != c {
 			frameWatchdogLog(cx, "延迟复查确认：窗口已恢复重绘")
 			return
@@ -116,7 +135,9 @@ func startFrameWatchdog(cx *core.Scope, window *core.Window) {
 func watchedRecovery(cap *windowCapture, base uint64, total time.Duration) bool {
 	deadline := time.Now().Add(total)
 	for time.Now().Before(deadline) {
-		time.Sleep(time.Second)
+		if !sleepForeground(context.Background(), time.Second) {
+			return false
+		}
 		if d, ok := cap.hash(); ok && d != base {
 			return true
 		}

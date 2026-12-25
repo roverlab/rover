@@ -24,6 +24,7 @@ import (
 	"github.com/nsgo-dev/nsgo-tsx/pkg/tsx"
 	yaml "go.yaml.in/yaml/v3"
 
+	"roverlab.dev/rover/nsgo-tsx-rover/internal/stats"
 	"roverlab.dev/rover/nsgo-tsx-rover/internal/store"
 )
 
@@ -49,6 +50,9 @@ type appState struct {
 	runtime               *runtimeData
 	runtimeCtx            context.Context
 	runtimeCancel         context.CancelFunc
+	statsDB               *stats.Store // 持久化的流量统计库：采集侧写入，统计页只读
+	statsErrAt            time.Time
+	statsErrMsg           string
 	testMode              bool
 	testLiveDetails       bool // opt-in local fixture, never enable real system actions
 	testServiceInstalled  bool
@@ -58,6 +62,7 @@ type appState struct {
 	testTunMode           bool
 	testDownloadDelay     time.Duration
 	testNetworkCheckCount int
+	testStats             string // 统计页固定数据，TSX 测试注入
 	autoStartClaimed      bool
 	logLineSnapshot       int
 	openedPath            string
@@ -517,6 +522,7 @@ type appSnapshotView struct {
 	ConnectionItems []map[string]any  `json:"connectionItems"`
 	CurrentTraffic  trafficPoint      `json:"currentTraffic"`
 	TotalTraffic    trafficPoint      `json:"totalTraffic"`
+	TodayTraffic    trafficPoint      `json:"todayTraffic"`
 	TrafficHistory  []trafficPoint    `json:"trafficHistory"`
 	RuntimeError    string            `json:"runtimeError"`
 	PID             int               `json:"pid"`
@@ -560,13 +566,14 @@ func appSnapshot() (string, error) {
 	proxyItems := []map[string]any{}
 	connectionItems := []map[string]any{}
 	logItems := []map[string]any{}
-	var currentTraffic, totalTraffic trafficPoint
+	var currentTraffic trafficPoint
 	trafficHistory := []trafficPoint{}
 	var runtimeError string
 	if active.runtime != nil {
 		proxyItems, connectionItems, logItems, runtimeError = active.runtime.snapshot()
-		currentTraffic, totalTraffic, trafficHistory = active.runtime.trafficSnapshot()
+		currentTraffic, trafficHistory = active.runtime.trafficSnapshot()
 	}
+	totalTraffic, todayTraffic := statsTrafficTotals(active)
 	service, proxyEnabled, tunEnabled := serviceSnapshotLocked()
 	groups := []string{}
 	if parsed, err := parseKernelGroups(settingsOr(settings, "global-group-rules", defaultGroupRules)); err == nil {
@@ -596,6 +603,7 @@ func appSnapshot() (string, error) {
 		ConnectionItems: connectionItems,
 		CurrentTraffic:  currentTraffic,
 		TotalTraffic:    totalTraffic,
+		TodayTraffic:    todayTraffic,
 		TrafficHistory:  trafficHistory,
 		RuntimeError:    runtimeError,
 		PID:             active.lastPID,
@@ -666,16 +674,17 @@ func pageViewLocked(page string) (map[string]any, error) {
 		}
 		view["profiles"], view["policies"] = db.ProfileCount(), db.PolicyCount()
 		view["mode"] = db.Setting("dashboard-mode", "rule")
-		var current, total trafficPoint
+		var current trafficPoint
 		history := []trafficPoint{}
 		var message string
 		if r != nil {
-			current, total, history = r.trafficSnapshot()
+			current, history = r.trafficSnapshot()
 			r.mu.RLock()
 			message = r.lastError
 			r.mu.RUnlock()
 		}
-		view["currentTraffic"], view["totalTraffic"], view["trafficHistory"], view["runtimeError"] = current, total, history, message
+		view["currentTraffic"], view["trafficHistory"], view["runtimeError"] = current, history, message
+		view["totalTraffic"], view["todayTraffic"] = statsTrafficTotals(active)
 	case "logs", "connections", "proxies":
 		if active.testLiveDetails {
 			view["testMode"] = false // exercise actual UI polling against the fixture
@@ -694,6 +703,7 @@ func pageViewLocked(page string) (map[string]any, error) {
 		}
 	case "profiles":
 		view["profileItems"] = db.Records("profiles")
+	case "stats": // 统计页通过 statsSnapshot 绑定自行取数。
 	case "dns":
 		view["dnsItems"], view["dnsServerItems"] = recordsByOrder(db.Records("dnsPolicies")), db.Records("dnsServers")
 	case "providers":
@@ -3818,6 +3828,7 @@ func appResetTestState() error {
 	active.testTunMode = false
 	active.testDownloadDelay = 0
 	active.testNetworkCheckCount = 0
+	active.testStats = ""
 	active.configEvents = nil
 	// The kernel start/restart checks require an existing config file and a
 	// binary path. Test mode never launches a process, so a placeholder is enough.
@@ -4706,11 +4717,7 @@ func appServiceAction(action string) error {
 	binary := serviceBinaryPath()
 	refreshStatus := func() {
 		if state.runtime != nil {
-			status := serviceStatus()
-			state.runtime.mu.Lock()
-			state.runtime.service = status
-			state.runtime.serviceAt = time.Now()
-			state.runtime.mu.Unlock()
+			state.runtime.refreshServiceStatus()
 		}
 	}
 	switch action {
@@ -5111,6 +5118,7 @@ func init() {
 		"snapshotAsync":        appSnapshotAsync,
 		"pageSnapshot":         pageSnapshot,
 		"pageSnapshotAsync":    pageSnapshotAsync,
+		"statsSnapshot":        appStatsSnapshotAsync,
 		"nextLiveSnapshot":     nextLiveSnapshot,
 		"setSetting":           appSetSetting,
 		"saveSettings":         appSaveSettings,
@@ -5119,6 +5127,7 @@ func init() {
 		"resetTestState":       appResetTestState,
 		"setTestConnections":   appSetTestConnections,
 		"setTestProxies":       appSetTestProxies,
+		"setTestStats":         appSetTestStats,
 		"setTestDownloadDelay": appSetTestDownloadDelay,
 		"setTestKernelLog":     appSetTestKernelLog,
 		"networkCheckCount":    appTestNetworkCheckCount,

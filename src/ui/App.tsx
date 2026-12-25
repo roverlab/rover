@@ -10,7 +10,7 @@ import { WorldMap } from "./WorldMapView";
 
 import { allSettings, pageSnapshot, pageSnapshotAsync, setSetting, saveSettings, setRunning, config, networkCheck, networkInterfaces, buildInfo, openDataDirectory, openProjectWebsite, serviceAction, systemProxy, tunMode, exportConfig, importConfig, setAutoLaunch, getAutoLaunch, registerTrayHandler, runtimeAction } from "app/rover";
 
-export type Page = "dashboard" | "proxies" | "profiles" | "logs" | "connections" | "policies" | "dns" | "providers" | "settings";
+export type Page = "dashboard" | "proxies" | "profiles" | "logs" | "connections" | "stats" | "policies" | "dns" | "providers" | "settings";
 
 type ViewData = {
   running: boolean;
@@ -29,6 +29,7 @@ type ViewData = {
   connectionItems: Array<Record<string, any>>;
   currentTraffic?: Record<string, any>;
   totalTraffic?: Record<string, any>;
+  todayTraffic?: Record<string, any>;
   trafficHistory?: Array<Record<string, any>>;
   runtimeError?: string;
   pid?: number;
@@ -56,6 +57,7 @@ const NAV: Array<{ id: Page; label: string; icon: string }> = [
   { id: "profiles", label: "订阅", icon: "file-text" },
   { id: "logs", label: "日志", icon: "history" },
   { id: "connections", label: "连接", icon: "link" },
+  { id: "stats", label: "统计", icon: "chart-column" },
   { id: "policies", label: "策略", icon: "git-branch" },
   { id: "dns", label: "DNS 策略", icon: "arrow-left-right" },
   { id: "providers", label: "规则集", icon: "list" },
@@ -427,7 +429,7 @@ function NetworkDetectionCard(props: { info: () => NetworkInfo | null; error: ()
 }
 
 function TrafficStatsCard(props: { data: ViewData }) {
-  const total = computed(() => props.data.totalTraffic ?? {});
+  const total = computed(() => props.data.todayTraffic ?? {});
   const up = computed(() => Number(total().up ?? 0));
   const down = computed(() => Number(total().down ?? 0));
   const totalBytes = computed(() => up() + down());
@@ -469,7 +471,7 @@ function TrafficStatsCard(props: { data: ViewData }) {
             }}
           />
           <View class="absolute inset-0 flex-col items-center justify-center" style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}>
-            <Text class="text-[8px] font-medium text-[#7c8799] dark:text-[#7c8799]">累计</Text>
+            <Text class="text-[8px] font-medium text-[#7c8799] dark:text-[#7c8799]">今日</Text>
             <Text class="font-mono text-[10px] font-bold text-[#1e2634] dark:text-[#dfe4ec]">{formatBytes(totalBytes())}</Text>
           </View>
         </View>
@@ -493,14 +495,14 @@ function TrafficStatsCard(props: { data: ViewData }) {
       </View>
       <View class="mt-3.5 flex-row gap-2">
         <View class="flex-1 gap-1 rounded-[8px] border border-[#e6e8ee] bg-[#f8f9fb] px-3 py-2 dark:border-[#262d3a] dark:bg-[#1a202b]">
-          <Text class="text-[9.5px] font-medium text-[#7c8799] dark:text-[#7c8799]">总上传</Text>
+          <Text class="text-[9.5px] font-medium text-[#7c8799] dark:text-[#7c8799]">今日上传</Text>
           <View class="flex-row items-center gap-1">
             <Icon name="arrow-up" size={11} color={isDark() ? "#a7bcff" : "#3f5ff0"} />
             <Text class="font-mono text-[12px] font-semibold text-[#1e2634] dark:text-[#dfe4ec]">{formatBytes(up())}</Text>
           </View>
         </View>
         <View class="flex-1 gap-1 rounded-[8px] border border-[#e6e8ee] bg-[#f8f9fb] px-3 py-2 dark:border-[#262d3a] dark:bg-[#1a202b]">
-          <Text class="text-[9.5px] font-medium text-[#7c8799] dark:text-[#7c8799]">总下载</Text>
+          <Text class="text-[9.5px] font-medium text-[#7c8799] dark:text-[#7c8799]">今日下载</Text>
           <View class="flex-row items-center gap-1">
             <Icon name="arrow-down" size={11} color={isDark() ? "#54d2ae" : "#0f8a69"} />
             <Text class="font-mono text-[12px] font-semibold text-[#1e2634] dark:text-[#dfe4ec]">{formatBytes(down())}</Text>
@@ -1224,6 +1226,7 @@ function App() {
   const policies = signal<typeof import("./pages/Policies") | null>(null);
   const workspace = signal<typeof import("./pages/WorkspacePages") | null>(null);
   const live = signal<typeof import("./pages/LivePages") | null>(null);
+  const stats = signal<typeof import("./pages/StatsPages") | null>(null);
   const retry = signal(0);
   const failed = signal(false);
   // An unfocused but visible window is still live. Pause the producer and
@@ -1249,6 +1252,8 @@ function App() {
       void import("./pages/WorkspacePages").then(workspace.set).catch(onError);
     } else if (["proxies", "logs", "connections"].includes(current) && !untracked(() => live())) {
       void import("./pages/LivePages").then(live.set).catch(onError);
+    } else if (current === "stats" && !untracked(() => stats())) {
+      void import("./pages/StatsPages").then(stats.set).catch(onError);
     }
     return () => { disposed = true; };
   });
@@ -1287,8 +1292,11 @@ function App() {
   let networkPage = "";
   effect(() => {
     const current = page();
-    if (current !== "dashboard" || hidden()) return;
-    if (networkPage === current) return;
+    if (current !== "dashboard") {
+      networkPage = "";
+      return;
+    }
+    if (hidden() || networkPage === current) return;
     networkPage = current;
     void detectNetwork(untracked(() => data().running));
   });
@@ -1343,6 +1351,11 @@ function App() {
     const current = page();
     if (current === "dashboard") return <DashboardPage data={data} onRefresh={refresh} />;
     if (current === "settings") return <SettingsPage data={data} onSaved={refresh} />;
+    if (current === "stats") {
+      const StatsPage = stats()?.StatsPage;
+      if (StatsPage) return <StatsPage />;
+      return <View class="flex-1 items-center justify-center">{failed() ? <Btn text="页面加载失败，重试" onPress={() => retry.update(n => n + 1)} /> : <Text>加载中…</Text>}</View>;
+    }
     if (current === "policies") {
       const PoliciesPage = policies()?.PoliciesPage;
       if (PoliciesPage) return <PoliciesPage />;

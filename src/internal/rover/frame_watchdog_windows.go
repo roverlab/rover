@@ -71,11 +71,11 @@ type frameBitmapInfo struct {
 // per capture; reusing one capture for the whole cycle keeps the transient
 // footprint to a single buffer instead of one per sample.
 type windowCapture struct {
-	hwnd       uintptr
-	dc, mem    uintptr
-	bmp        uintptr
-	bits       unsafe.Pointer
-	w, h       int
+	hwnd    uintptr
+	dc, mem uintptr
+	bmp     uintptr
+	bits    unsafe.Pointer
+	w, h    int
 }
 
 // openWindowCapture sizes the capture to the window's current client area.

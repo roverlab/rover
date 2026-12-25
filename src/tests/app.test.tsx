@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsgo/test";
-import { networkCheckCount, noteConfigEvent, replaceCollection, resetTestState, runtimeAction, saveSettings, setTestConnections, setTestDownloadDelay, setTestKernelLog, setTestProxies, snapshot } from "app/rover";
+import { networkCheckCount, noteConfigEvent, replaceCollection, resetTestState, runtimeAction, saveSettings, setTestConnections, setTestDownloadDelay, setTestKernelLog, setTestProxies, setTestStats, snapshot } from "app/rover";
 
 test("does not show a config loader animation for generate events", async () => {
   await resetTestState();
@@ -154,7 +154,7 @@ test("covers every native page and key UI surface", async () => {
   const app = await open("../ui/App.tsx", { width: 1180, height: 760 });
   const pages: Array<[string, string]> = [
     ["dashboard", "仪表盘"], ["proxies", "代理"], ["profiles", "订阅"], ["logs", "日志"],
-    ["connections", "连接"], ["policies", "策略"], ["dns", "DNS 策略"], ["providers", "规则集"], ["settings", "设置"],
+    ["connections", "连接"], ["stats", "统计"], ["policies", "策略"], ["dns", "DNS 策略"], ["providers", "规则集"], ["settings", "设置"],
   ];
   for (const [id, title] of pages) {
     await app.press(`id:nav-${id}`);
@@ -710,6 +710,117 @@ test("pauses logs with a snapshot and searches only the frozen snapshot", async 
   expect(snapshotTexts.includes("unrelated line")).toBe(false);
   expect(app.shows("id:logs-searching-spinner")).toBe(false);
   expect(app.enabled("id:logs-pause")).toBe(true);
+  await resetTestState();
+});
+
+test("renders traffic statistics with curve and rankings", async () => {
+  await resetTestState();
+  const app = await open("../ui/App.tsx", { width: 1180, height: 760 });
+  // 无数据时显示空状态
+  await app.press("id:nav-stats");
+  await app.waitFor("id:stats-empty");
+  // 注入固定数据后显示曲线与应用、域名排名（沙箱里用 wait 推进 2 秒轮询）
+  setTestStats(JSON.stringify({
+    range: "1h",
+    series: [
+      { time: Date.now() - 120000, up: 12000, down: 900000 },
+      { time: Date.now() - 60000, up: 8000, down: 500000 },
+      { time: Date.now(), up: 4000, down: 200000 },
+    ],
+    apps: [
+      { name: "chrome.exe", up: 12000, down: 500000, total: 512000 },
+      { name: "spotify.exe", up: 1000, down: 80000, total: 81000 },
+    ],
+    domains: [
+      { name: "cdn.example.com", up: 9000, down: 400000, total: 409000 },
+      { name: "api.example.net", up: 2000, down: 100000, total: 102000 },
+    ],
+    groups: [
+      { name: "🚀 节点选择", up: 11000, down: 500000, total: 511000 },
+      { name: "♻️ 自动选择", up: 2000, down: 100000, total: 102000 },
+    ],
+    nodes: [
+      { name: "🇭🇰 HK-01", up: 9000, down: 400000, total: 409000 },
+      { name: "🇯🇵 JP-02", up: 2000, down: 100000, total: 102000 },
+    ],
+    totals: { up: 24000, down: 1600000 },
+    since: 0,
+    buckets: 3,
+  }));
+  await app.wait(2200);
+  await app.waitFor("id:stats-curve");
+  // 鼠标停在曲线上弹出提示框，显示该时间点的上传、下载
+  await app.hover("id:stats-curve-plot");
+  await app.wait(200);
+  await app.waitFor("id:stats-curve-tooltip");
+  expect(app.shows("id:stats-curve-tooltip")).toBe(true);
+  await app.waitFor("id:stats-app-ranking");
+  await app.waitFor("text:chrome.exe");
+  await app.waitFor("text:spotify.exe");
+  await app.waitFor("id:stats-domain-ranking");
+  await app.waitFor("text:cdn.example.com");
+  await app.waitFor("text:api.example.net");
+  // 节点分组与具体节点的排名
+  await app.waitFor("id:stats-group-ranking");
+  await app.waitFor("text:🚀 节点选择");
+  await app.waitFor("text:♻️ 自动选择");
+  await app.waitFor("id:stats-node-ranking");
+  await app.waitFor("text:🇭🇰 HK-01");
+  await app.waitFor("text:🇯🇵 JP-02");
+  expect(app.shows("id:stats-empty")).toBe(false);
+  // 切换时间范围重新拉取（固定数据与范围无关），页面保持渲染
+  await app.press("id:stats-range-10m");
+  await app.wait(300);
+  expect(app.shows("text:chrome.exe")).toBe(true);
+  expect(app.shows("id:stats-curve")).toBe(true);
+  await resetTestState();
+});
+
+test("filters statistics by a picked date range", async () => {
+  await resetTestState();
+  const app = await open("../ui/App.tsx", { width: 1180, height: 760 });
+  await app.press("id:nav-stats");
+  await app.waitFor("id:stats-empty");
+  // 打开日历浮层
+  await app.press("id:stats-date-button");
+  await app.waitFor("id:stats-calendar");
+  // 「今天」以应用自己的时钟为准：测试沙箱的时钟跟真实时间不一样。
+  const today = String(app.value("id:stats-calendar-today") ?? "");
+  const parts = today.split("-").map((part) => Number(part));
+  expect(parts.length).toBe(3);
+  const dayKey = (offset: number) => {
+    const date = new Date(parts[0], parts[1] - 1, parts[2] + offset);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  };
+  const short = (key: string) => {
+    const [year, month, day] = key.split("-").map((part) => Number(part));
+    return `${month}/${day}`;
+  };
+  // 起始、结束分开选：先翻到上一个月，月份标题跟着变；选起始、再切到结束选一天，点「确认」才收起。
+  const thisMonth = `${parts[0]} 年 ${parts[1]} 月`;
+  expect(String(app.value("id:stats-calendar-month") ?? "")).toBe(thisMonth);
+  await app.press("id:stats-calendar-prev");
+  const prevMonth = new Date(parts[0], parts[1] - 2, 1);
+  expect(String(app.value("id:stats-calendar-month") ?? "")).toBe(`${prevMonth.getFullYear()} 年 ${prevMonth.getMonth() + 1} 月`);
+  await app.press(`id:stats-day-${dayKey(-2)}`);
+  // 选完不会自动跳到结束端：再点一天仍然改起始，等会儿确认时起始应是 -3
+  await app.press(`id:stats-day-${dayKey(-3)}`);
+  // 要改结束得先点「结束」框
+  await app.press("id:stats-range-end");
+  await app.press(`id:stats-day-${dayKey(-1)}`);
+  // 选完不会自动应用，浮层还在，点确认后才收起。
+  await app.wait(150);
+  expect(app.shows("id:stats-calendar")).toBe(true);
+  await app.press("id:stats-calendar-confirm");
+  await app.wait(300);
+  await app.waitFor("id:stats-calendar", { state: "gone" });
+  // 按钮上显示选中的区间
+  const label = `${short(dayKey(-3))} - ${short(dayKey(-1))}`;
+  expect(app.texts().join("\n")).toContain(label);
+  // 再切回快捷范围，日期区间让位
+  await app.press("id:stats-range-1h");
+  await app.wait(300);
+  expect(app.texts().join("\n").includes(label)).toBe(false);
   await resetTestState();
 });
 

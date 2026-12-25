@@ -178,7 +178,11 @@ func updateLabel(p map[string]any, id string) string {
 	return id
 }
 
-func maintenanceLoop(state *appState) {
+// schedulerLoop 是全局定时任务：每分钟执行一次，不受 appBackground 影响，
+// 进入托盘照常运行：
+//   - 订阅与规则集的自动更新，成功后重载运行中的内核；
+//   - 跨天归档 sing-box.log、清理 7 天前归档、当日日志超限时轮转。
+func schedulerLoop(state *appState) {
 	const dayLayout = "2006-01-02"
 	last := time.Now().Format(dayLayout)
 	dir := filepath.Join(filepath.Dir(state.logPath), "logs")
@@ -190,11 +194,6 @@ func maintenanceLoop(state *appState) {
 		case <-state.runtimeCtx.Done():
 			return
 		case now := <-ticker.C:
-			// Tray: the /traffic stream is paused; credit the kernel's
-			// cumulative counters so 累计流量 keeps counting (1 HTTP/min).
-			if appBackground.Load() {
-				reconcileTrayTraffic(state, false)
-			}
 			if today := now.Format(dayLayout); today != last {
 				if err := archiveRuntimeLog(state.logPath, dir, today); err != nil {
 					appendAppEvent(state, "warn", "Log", "sing-box 日志归档失败: "+err.Error())
