@@ -19,10 +19,95 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
+
+// appBackground reports whether the main window is hidden in the tray. While
+// set, every UI-only producer pauses: nothing renders, so polling the kernel
+// status, probing RoverService, and streaming traffic samples is pure waste.
+// maintenanceLoop (subscriptions, log rotation) keeps running either way.
+var appBackground atomic.Bool
+
+// onAppLifecycle flips the background flag from the Root lifecycle effect and
+// re-probes the kernel status once when the window comes back, so the first
+// snapshot after a tray restore reports fresh 运行中 state immediately.
+func onAppLifecycle(background bool) {
+	appBackground.Store(background)
+	mu.Lock()
+	state := active
+	mu.Unlock()
+	if state == nil || state.runtime == nil {
+		return
+	}
+	if background {
+		// Baseline the kernel's cumulative counters once, then the per-minute
+		// maintenance tick reconciles deltas so 累计流量 keeps counting.
+		go reconcileTrayTraffic(state, true)
+	} else {
+		// Off the scope goroutine: both calls do network I/O.
+		go func() {
+			reconcileTrayTraffic(state, false)
+			syncKernelStatus(state, true)
+		}()
+	}
+}
+
+// reconcileTrayTraffic reads the kernel's cumulative traffic counters via one
+// GET /connections and credits the delta to totalTraffic. With baseline=true
+// it only records the starting point. This keeps 仪表盘累计流量 accurate while
+// the per-second /traffic WebSocket is paused in the tray, at the cost of one
+// HTTP request per maintenance tick.
+func reconcileTrayTraffic(state *appState, baseline bool) {
+	if state == nil || state.runtime == nil {
+		return
+	}
+	settings := runtimeSettings(state)
+	base := strings.TrimRight(clashAPIURL(settings), "/")
+	req, err := http.NewRequest(http.MethodGet, base+"/connections", nil)
+	if err != nil {
+		return
+	}
+	if secret := settings["api-secret"]; secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	ctx, cancel := context.WithTimeout(state.runtimeCtx, 5*time.Second)
+	defer cancel()
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req.WithContext(ctx))
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return
+	}
+	var payload struct {
+		UploadTotal   int64 `json:"uploadTotal"`
+		DownloadTotal int64 `json:"downloadTotal"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&payload) != nil {
+		return
+	}
+	now := time.Now().UnixMilli()
+	r := state.runtime
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if baseline || !r.trayAccountedLive {
+		r.trayAccounted = trafficPoint{Up: payload.UploadTotal, Down: payload.DownloadTotal, Time: now}
+		r.trayAccountedLive = true
+		return
+	}
+	// Counters only ever grow unless the kernel restarted; rebase silently.
+	if payload.UploadTotal < r.trayAccounted.Up || payload.DownloadTotal < r.trayAccounted.Down {
+		r.trayAccounted = trafficPoint{Up: payload.UploadTotal, Down: payload.DownloadTotal, Time: now}
+		return
+	}
+	r.totalTraffic.Up += payload.UploadTotal - r.trayAccounted.Up
+	r.totalTraffic.Down += payload.DownloadTotal - r.trayAccounted.Down
+	r.trayAccounted = trafficPoint{Up: payload.UploadTotal, Down: payload.DownloadTotal, Time: now}
+}
 
 const (
 	// configBackupFormatVersion mirrors Tauri's CONFIG_BACKUP_FORMAT_VERSION.
@@ -57,6 +142,10 @@ type runtimeData struct {
 	currentTraffic  trafficPoint
 	totalTraffic    trafficPoint
 	trafficHistory  []trafficPoint
+	// trayAccounted tracks the kernel's cumulative traffic counters already
+	// credited to totalTraffic while the /traffic stream is paused (tray).
+	trayAccounted     trafficPoint
+	trayAccountedLive bool
 }
 
 func (r *runtimeData) snapshot() (p, c, l []map[string]any, e string) {
@@ -434,6 +523,16 @@ func initRuntime(state *appState, binary string) {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		for {
+			// Tray: the service panel is not visible; skip the probe to
+			// keep the tray-resident process truly idle.
+			if appBackground.Load() {
+				select {
+				case <-state.runtimeCtx.Done():
+					return
+				case <-ticker.C:
+				}
+				continue
+			}
 			status := serviceStatus()
 			state.runtime.mu.Lock()
 			state.runtime.service = status
@@ -450,7 +549,8 @@ func initRuntime(state *appState, binary string) {
 
 func trafficWebSocketLoop(ctx context.Context, state *appState) {
 	for ctx.Err() == nil {
-		if kernelRunning(state) {
+		// Tray: nobody renders the traffic chart, keep the pipe closed.
+		if !appBackground.Load() && kernelRunning(state) {
 			openTrafficWebSocket(ctx, state)
 		}
 		select {
@@ -479,6 +579,12 @@ func runtimeLoop(state *appState) {
 	for {
 		select {
 		case <-ticker.C:
+			// The running indicator only feeds the dashboard; probing it
+			// (process check + HTTP request) every second in the tray is
+			// pure waste. onAppLifecycle force-syncs once on restore.
+			if appBackground.Load() {
+				continue
+			}
 			syncKernelStatus(state, false)
 		case <-state.runtimeCtx.Done():
 			return

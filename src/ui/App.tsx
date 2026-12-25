@@ -1,7 +1,6 @@
 import { Canvas, computed, effect, Image, lifecycle, mount, Scroll, setColorScheme, signal, untracked, View } from "nsgo";
 import { Clipboard } from "nsgo";
 import { TitleBar } from "nsgo/base";
-import { Window } from "nsgo/desktop";
 import { Icon } from "nsgo/ui";
 import roverIcon from "./sidebar-icon.png";
 import { setRuntimePage, nextLiveSnapshot } from "app/rover";
@@ -1259,7 +1258,6 @@ function App() {
       if (theme === "light" || theme === "dark" || theme === "system") setColorScheme(theme);
     } catch {}
   });
-  const showWindow = () => Window.orderFront();
   const revision = signal(0);
   // 每次进入页面或手动刷新时换一个数据槽，轮询直接替换槽中数据，不保留首帧大列表。
   const slot = computed(() => {
@@ -1380,7 +1378,6 @@ function App() {
     void registerTrayHandler((command: string) => {
       if (command === "dashboard") {
         page.set("dashboard");
-        showWindow();
       } else if (command === "mode:rule" || command === "mode:global" || command === "mode:direct") {
         switchMode(command.slice(5));
       } else if (command === "copy-proxy-env") {

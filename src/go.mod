@@ -5,8 +5,8 @@ go 1.27.5
 require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/gorilla/websocket v1.5.3
-	github.com/nsgo-dev/nsgo v0.7.0
-	github.com/nsgo-dev/nsgo-tsx v0.2.0
+	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261223
+	github.com/nsgo-dev/nsgo-tsx v0.2.1-0.20261222113359-4b5c3ada26f3
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/sys v0.51.0
 )

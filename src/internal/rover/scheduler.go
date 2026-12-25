@@ -123,12 +123,15 @@ func runScheduledUpdates(state *appState, now time.Time) bool {
 		if state.runtimeCtx != nil && state.runtimeCtx.Err() != nil {
 			return changed
 		}
+		label := updateLabel(p, id)
+		appendAppEvent(state, "info", "Scheduler", "订阅到期，开始自动更新: "+label)
 		err := refreshSubscriptionContent(id)
 		markScheduledAttempt(state, true, id, nowSecs)
 		if err == nil {
+			appendAppEvent(state, "info", "Scheduler", "自动更新订阅成功: "+label)
 			changed = true
 		} else {
-			appendAppEvent(state, "warn", "Scheduler", "自动更新订阅失败 ("+id+"): "+err.Error())
+			appendAppEvent(state, "warn", "Scheduler", "自动更新订阅失败: "+label+" ("+err.Error()+")")
 		}
 	}
 	if interval <= 0 {
@@ -152,15 +155,27 @@ func runScheduledUpdates(state *appState, now time.Time) bool {
 		if state.runtimeCtx != nil && state.runtimeCtx.Err() != nil {
 			return changed
 		}
+		label := updateLabel(p, id)
+		appendAppEvent(state, "info", "Scheduler", "规则集到期，开始自动更新: "+label)
 		err := downloadRuleProviderContent(id)
 		markScheduledAttempt(state, false, id, nowSecs)
 		if err == nil {
+			appendAppEvent(state, "info", "Scheduler", "自动更新规则集成功: "+label)
 			changed = true
 		} else {
-			appendAppEvent(state, "warn", "Scheduler", "自动更新规则集失败 ("+id+"): "+err.Error())
+			appendAppEvent(state, "warn", "Scheduler", "自动更新规则集失败: "+label+" ("+err.Error()+")")
 		}
 	}
 	return changed
+}
+
+// updateLabel renders the item's display name for applog lines, falling back
+// to the id only when a record somehow has no name.
+func updateLabel(p map[string]any, id string) string {
+	if name := strings.TrimSpace(stringValue(p["name"])); name != "" {
+		return name
+	}
+	return id
 }
 
 func maintenanceLoop(state *appState) {
@@ -175,6 +190,11 @@ func maintenanceLoop(state *appState) {
 		case <-state.runtimeCtx.Done():
 			return
 		case now := <-ticker.C:
+			// Tray: the /traffic stream is paused; credit the kernel's
+			// cumulative counters so 累计流量 keeps counting (1 HTTP/min).
+			if appBackground.Load() {
+				reconcileTrayTraffic(state, false)
+			}
 			if today := now.Format(dayLayout); today != last {
 				if err := archiveRuntimeLog(state.logPath, dir, today); err != nil {
 					appendAppEvent(state, "warn", "Log", "sing-box 日志归档失败: "+err.Error())
@@ -191,6 +211,8 @@ func maintenanceLoop(state *appState) {
 			if runScheduledUpdates(state, now) && state.runtimeCtx != nil && state.runtimeCtx.Err() == nil {
 				if err := reloadRunningKernel(state); err != nil {
 					appendAppEvent(state, "warn", "Kernel", "定时更新后重新载入内核失败: "+err.Error())
+				} else {
+					appendAppEvent(state, "info", "Kernel", "定时更新完成，已重新载入内核")
 				}
 			}
 		}

@@ -314,8 +314,8 @@ export function ProxiesPage(props: { items: () => Array<Record<string, any>>; on
         }
       >
         <View class="flex-row flex-wrap items-center gap-2">
-          <StatusDot on={groups().length > 0} tone={groups().length > 0 ? "green" : "gray"} />
-          <Text class="text-[12px] text-[#636e81] dark:text-[#8d99ab]">{groups().length > 0 ? "代理分组" : "暂无代理分组"}</Text>
+          <StatusDot on={true} tone="green" />
+          <Text class="text-[12px] text-[#636e81] dark:text-[#8d99ab]">全部分组</Text>
           <View class="h-5 min-w-[22px] flex-row items-center justify-center rounded-full bg-[rgba(63,95,240,0.12)] px-1.5">
             <Text class="text-[10px] font-semibold text-[#3450d4] dark:text-[#aec1ff]">{groups().length}</Text>
           </View>
@@ -1169,7 +1169,7 @@ export function ConnectionsPage(props: { items: () => Array<Record<string, any>>
         right={<SearchInput testID="connections-search" value={query()} set={query.set} placeholder="搜索连接" width={220} height={36} />}
       >
         <View class="flex-row flex-wrap items-center gap-2">
-          <StatusDot on={!paused() && props.items().length > 0} tone={paused() ? "yellow" : props.items().length > 0 ? "green" : "gray"} />
+          <StatusDot on={!paused()} tone={paused() ? "yellow" : "green"} />
           <Text class="text-[12px] text-[#636e81] dark:text-[#8d99ab]">{paused() ? "已暂停" : props.items().length > 0 ? "实时连接列表" : "暂无活动连接"}</Text>
           {paused() ? <SnapshotBadge testID="connections-snapshot" time={snapshotAt()} /> : null}
           <View class="h-5 min-w-[22px] flex-row items-center justify-center rounded-full bg-[rgba(63,95,240,0.12)] px-1.5">

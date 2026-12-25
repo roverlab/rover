@@ -43,11 +43,27 @@ func Root(cx *core.Scope, tsxRoot func(*core.Scope) core.Node, trayIcon []byte) 
 	cx.Effect(func() {
 		stopReclaim()
 		if cx.Env().Lifecycle() == core.LifecycleBackground {
+			// Tray: pause every UI-only producer (kernel probe, service
+			// probe, traffic stream). FreeOSMemory returns idle Go heap
+			// pages to the OS; the working-set trim evicts the ~30MB of
+			// UI-only pages the tick will never touch again. Without it
+			// they stay resident and tray WS sits at ~60MB instead of
+			// the tick's ~30MB floor.
+			onAppLifecycle(true)
 			cx.SetImageCacheLimit(0)
-			// Debounce rapid hide/show; don't run periodic GC in the tray.
-			reclaim = time.AfterFunc(2*time.Second, debug.FreeOSMemory)
+			reclaim = time.AfterFunc(2*time.Second, func() {
+				debug.FreeOSMemory()
+				trimWorkingSet()
+			})
 		} else {
+			// Resume UI producers and refresh the kernel status the
+			// dashboard shows (probes were paused while in the tray).
+			onAppLifecycle(false)
 			cx.SetImageCacheLimit(2 << 20)
+			// Startup and every tray restore must repaint: the shell clears
+			// its lists while hidden. If the pixels never change the
+			// renderer's frame gate is stuck; the watchdog kicks it open.
+			startFrameWatchdog(cx, cx.CurrentWindow())
 		}
 	})
 	if window := cx.CurrentWindow(); window != nil {

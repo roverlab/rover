@@ -656,6 +656,9 @@ func pageViewLocked(page string) (map[string]any, error) {
 	view := map[string]any{"running": active.running, "testMode": active.testMode, "port": db.Setting("mixed-port", "7890")}
 	switch page {
 	case "dashboard", "settings":
+		if page == "dashboard" && active.testLiveDetails {
+			view["testMode"] = false
+		}
 		view["service"], view["systemProxy"], view["tunMode"] = serviceSnapshotLocked()
 		if page == "settings" {
 			view["appVersion"] = resolvedAppVersion()

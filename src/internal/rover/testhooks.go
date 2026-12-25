@@ -75,6 +75,8 @@ func (a *TestApp) EnableLiveDetails(ctx context.Context) {
 	a.ResetRuntimeData()
 }
 
+func (a *TestApp) AddTraffic(up, down int64) { a.state.runtime.addTraffic(up, down) }
+
 func (a *TestApp) RuntimePage() string {
 	r := a.state.runtime
 	r.mu.RLock()

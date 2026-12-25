@@ -45,15 +45,25 @@ func createNativeTray(cx *core.Scope, icon []byte) *desktop.Tray {
 	if len(icon) == 0 {
 		return nil
 	}
+	// Pair Window.Hide in OnClosing with Focus: OrderFront alone leaves
+	// Window.Visible false even after Windows has shown the native window.
+	window := cx.CurrentWindow()
+	restore := func() {
+		if window != nil {
+			window.Focus()
+		} else {
+			desktop.OrderFront(cx)
+		}
+	}
 	return desktop.NewTray(cx, desktop.TrayOptions{
 		Icon:     icon,
 		Template: runtime.GOOS == "darwin",
 		Tooltip:  "Rover",
-		OnClick:  func() { desktop.OrderFront(cx) },
+		OnClick:  restore,
 		Menu: func() []desktop.MenuItem {
 			mode := trayCurrentMode()
 			return []desktop.MenuItem{
-				{Label: "打开仪表盘", OnSelect: func() { dispatchTrayCommand("dashboard"); desktop.OrderFront(cx) }},
+				{Label: "打开仪表盘", OnSelect: func() { restore(); dispatchTrayCommand("dashboard") }},
 				{Separator: true},
 				{Label: "规则模式", Checked: mode == "rule", OnSelect: func() { dispatchTrayCommand("mode:rule") }},
 				{Label: "全局模式", Checked: mode == "global", OnSelect: func() { dispatchTrayCommand("mode:global") }},
