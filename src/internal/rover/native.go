@@ -4038,6 +4038,10 @@ func appSetRuntimePage(page string) error {
 	if page == "connections" {
 		go websocketLoop(ctx, state)
 	}
+	if page == "dashboard" {
+		// 实时流量曲线只服务仪表盘：页面切换时 ctx 取消，循环随之退出。
+		go trafficWebSocketLoop(ctx, state)
+	}
 	if page == "logs" || page == "connections" {
 		go livePageLoop(ctx, state, page)
 	}

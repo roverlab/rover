@@ -488,10 +488,13 @@ func initRuntime(state *appState, binary string) {
 	go trafficWebSocketLoop(state.runtimeCtx, state)
 	// 全局任务：流量统计采集独立于界面，窗口在托盘或后台时持续记录；
 	// schedulerLoop 负责订阅/规则集定时更新与日志归档轮转，不受托盘影响。
+	// 实时流量曲线只服务仪表盘页面，由页面激活驱动（appSetRuntimePage）。
 	go statsWebSocketLoop(state.runtimeCtx, state)
 	go schedulerLoop(state)
 }
 
+// trafficWebSocketLoop 维护仪表盘实时曲线的 /traffic WebSocket。ctx 随页面
+// 切换取消：只有仪表盘处于激活状态时才轮询，离开页面即断开。
 func trafficWebSocketLoop(ctx context.Context, state *appState) {
 	for ctx.Err() == nil {
 		if kernelRunning(state) {
