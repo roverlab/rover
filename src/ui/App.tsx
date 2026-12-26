@@ -1,4 +1,4 @@
-import { Canvas, computed, effect, Image, lifecycle, mount, Scroll, setColorScheme, signal, untracked, View } from "nsgo";
+import { Canvas, computed, effect, Image, mount, Scroll, setColorScheme, signal, untracked, View } from "nsgo";
 import { Clipboard } from "nsgo";
 import { TitleBar } from "nsgo/base";
 import { Icon } from "nsgo/ui";
@@ -1229,11 +1229,7 @@ function App() {
   const stats = signal<typeof import("./pages/StatsPages") | null>(null);
   const retry = signal(0);
   const failed = signal(false);
-  // An unfocused but visible window is still live. Pause the producer and
-  // consumer together; retain filters, frozen snapshots and unsaved forms.
-  const hidden = computed(() => lifecycle() === "background");
   const demand = computed(() => {
-    if (hidden()) return "hidden";
     const current = page();
     if (current === "logs" && (logsSearchActive() || logsPaused())) return "paused";
     if (current === "connections" && connectionsPaused()) return "paused";
@@ -1278,16 +1274,6 @@ function App() {
   });
   const data = () => slot().value();
   const refresh = () => revision.update((n) => n + 1);
-  effect(() => {
-    if (!hidden()) return;
-    const current = page();
-    if (current !== "logs" && current !== "connections" && current !== "proxies") return;
-    const target = slot();
-    if (target.testMode) return;
-    // Drop the live rows but keep the page mounted (dialogs, search, pause).
-    // A frozen list has its own reference, independent of this replacement.
-    target.value.update(prev => ({ ...prev, proxyItems: [], logItems: [], connectionItems: [] }));
-  });
   // 只在进入首页时检测出口，不订阅轮询更新。
   let networkPage = "";
   effect(() => {
@@ -1296,7 +1282,7 @@ function App() {
       networkPage = "";
       return;
     }
-    if (hidden() || networkPage === current) return;
+    if (networkPage === current) return;
     networkPage = current;
     void detectNetwork(untracked(() => data().running));
   });

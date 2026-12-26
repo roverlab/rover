@@ -19,110 +19,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
 
 	"roverlab.dev/rover/nsgo-tsx-rover/internal/stats"
 )
-
-// appBackground reports whether the main window is hidden in the tray.
-//
-// 进入托盘的任务分两类：
-//   - 全局任务（不受托盘影响）：订阅自动更新、规则集自动更新、日志归档/清理/
-//     超限轮转（schedulerLoop），统计数据采集（statsWebSocketLoop）。
-//   - UI 任务：其余全部循环任务与一次性任务（内核/服务状态探测、实时流量曲线、
-//     连接页与日志页轮询、页面快照刷新、帧冻结看门狗、首屏内存回收等）。进入
-//     托盘即暂停或中止，回到前台后恢复。
-var appBackground atomic.Bool
-
-var (
-	uiMu     sync.Mutex
-	uiNotify = make(chan struct{})
-)
-
-// uiTransition returns a channel closed on the next foreground/background flip.
-func uiTransition() <-chan struct{} {
-	uiMu.Lock()
-	defer uiMu.Unlock()
-	return uiNotify
-}
-
-func uiBroadcast() {
-	uiMu.Lock()
-	close(uiNotify)
-	uiNotify = make(chan struct{})
-	uiMu.Unlock()
-}
-
-// waitForeground blocks a UI loop while the window is in the tray and wakes it
-// on restore. It returns false if ctx ends first.
-func waitForeground(ctx context.Context) bool {
-	for appBackground.Load() {
-		ch := uiTransition()
-		if !appBackground.Load() {
-			return ctx.Err() == nil
-		}
-		select {
-		case <-ch:
-		case <-ctx.Done():
-			return false
-		}
-	}
-	return ctx.Err() == nil
-}
-
-// sleepForeground is a tray-aware sleep for UI tasks: it returns false as soon
-// as the window enters the tray or ctx ends, so one-shot work aborts cleanly.
-func sleepForeground(ctx context.Context, d time.Duration) bool {
-	for {
-		if ctx.Err() != nil || appBackground.Load() {
-			return false
-		}
-		ch := uiTransition()
-		if ctx.Err() != nil || appBackground.Load() {
-			return false
-		}
-		timer := time.NewTimer(d)
-		select {
-		case <-timer.C:
-			timer.Stop()
-			return ctx.Err() == nil && !appBackground.Load()
-		case <-ch:
-			timer.Stop()
-		case <-ctx.Done():
-			timer.Stop()
-			return false
-		}
-	}
-}
-
-// onAppLifecycle flips the background flag from the Root lifecycle effect and
-// re-probes the kernel status once when the window comes back, so the first
-// snapshot after a tray restore reports fresh 运行中 state immediately.
-func onAppLifecycle(background bool) {
-	appBackground.Store(background)
-	uiBroadcast()
-	if background {
-		return
-	}
-	mu.Lock()
-	state := active
-	mu.Unlock()
-	if state == nil || state.runtime == nil {
-		return
-	}
-	// Off the scope goroutine: the calls do network I/O. Refresh the shared
-	// RoverService cache first so the restored snapshot and the kernel probe
-	// read fresh service state instead of pre-tray values.
-	go func() {
-		if state.runtime != nil {
-			state.runtime.refreshServiceStatus()
-		}
-		syncKernelStatus(state, true)
-	}()
-}
 
 const (
 	// configBackupFormatVersion mirrors Tauri's CONFIG_BACKUP_FORMAT_VERSION.
@@ -592,10 +494,6 @@ func initRuntime(state *appState, binary string) {
 
 func trafficWebSocketLoop(ctx context.Context, state *appState) {
 	for ctx.Err() == nil {
-		// UI 任务：托盘时无实时曲线可画，阻塞等待回到前台，期间不再重连。
-		if !waitForeground(ctx) {
-			return
-		}
 		if kernelRunning(state) {
 			openTrafficWebSocket(ctx, state)
 		}
@@ -609,10 +507,6 @@ func trafficWebSocketLoop(ctx context.Context, state *appState) {
 
 func websocketLoop(ctx context.Context, state *appState) {
 	for ctx.Err() == nil {
-		// UI 任务：连接列表只在窗口可见时刷新。
-		if !waitForeground(ctx) {
-			return
-		}
 		if kernelRunning(state) {
 			openConnectionsWebSocket(ctx, state)
 		}
@@ -692,10 +586,6 @@ func runtimeLoop(state *appState) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for state.runtimeCtx.Err() == nil {
-		// UI 任务：内核与服务状态只服务界面展示，托盘期间阻塞等待。
-		if !waitForeground(state.runtimeCtx) {
-			return
-		}
 		if state.runtime != nil {
 			state.runtime.refreshServiceAsync()
 		}
@@ -714,10 +604,6 @@ func livePageLoop(ctx context.Context, state *appState, page string) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		// UI 任务：日志/连接页轮询在托盘期间暂停，回前台后恢复。
-		if !waitForeground(ctx) {
-			return
-		}
 		refreshPage(state, page, ctx, false)
 		select {
 		case <-ctx.Done():
@@ -739,9 +625,6 @@ func refreshRuntime(state *appState, manual bool) {
 }
 
 func refreshPage(state *appState, page string, ctx context.Context, manual bool) {
-	if appBackground.Load() {
-		return
-	}
 	r := state.runtime
 	if ctx == nil || ctx.Err() != nil {
 		return
@@ -1623,17 +1506,9 @@ func openTrafficWebSocket(ctx context.Context, state *appState) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	for ctx.Err() == nil {
-		if appBackground.Load() {
-			return
-		}
 		_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
 		_, message, err := conn.ReadMessage()
 		if err != nil {
-			return
-		}
-		// 托盘里没有界面展示实时曲线，断开这条仅服务界面的流即可；
-		// 统计数据由全局 statsWebSocketLoop 持续写入统计库，与此无关。
-		if appBackground.Load() {
 			return
 		}
 		var payload struct {
@@ -1672,16 +1547,9 @@ func openConnectionsWebSocket(ctx context.Context, state *appState) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	for ctx.Err() == nil {
-		// UI 任务：连接列表只服务连接页，进入托盘即断开，不刷新后台列表。
-		if appBackground.Load() {
-			return
-		}
 		_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
 		_, message, err := conn.ReadMessage()
 		if err != nil {
-			return
-		}
-		if appBackground.Load() {
 			return
 		}
 		var payload map[string]any

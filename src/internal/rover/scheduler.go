@@ -178,8 +178,7 @@ func updateLabel(p map[string]any, id string) string {
 	return id
 }
 
-// schedulerLoop 是全局定时任务：每分钟执行一次，不受 appBackground 影响，
-// 进入托盘照常运行：
+// schedulerLoop 是全局定时任务：每分钟执行一次，进入托盘照常运行：
 //   - 订阅与规则集的自动更新，成功后重载运行中的内核；
 //   - 跨天归档 sing-box.log、清理 7 天前归档、当日日志超限时轮转。
 func schedulerLoop(state *appState) {

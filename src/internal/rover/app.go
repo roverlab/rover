@@ -30,43 +30,6 @@ func Root(cx *core.Scope, tsxRoot func(*core.Scope) core.Node, trayIcon []byte) 
 	// Keep the native window title aligned with the product name rather than the
 	// framework default (which otherwise appears as "NSGo" on Windows).
 	desktop.SetTitle(cx, "Rover")
-	// The shell has only small icons and two map backgrounds. This budget
-	// applies to unused images, never to images currently being displayed.
-	var reclaim *time.Timer
-	stopReclaim := func() {
-		if reclaim != nil {
-			reclaim.Stop()
-			reclaim = nil
-		}
-	}
-	cx.Cleanup(stopReclaim)
-	cx.Effect(func() {
-		stopReclaim()
-		if cx.Env().Lifecycle() == core.LifecycleBackground {
-			// Tray: pause every UI-only producer (kernel probe, service
-			// probe, live traffic stream; 统计采集与定时任务仍全局运行).
-			// FreeOSMemory returns idle Go heap
-			// pages to the OS; the working-set trim evicts the ~30MB of
-			// UI-only pages the tick will never touch again. Without it
-			// they stay resident and tray WS sits at ~60MB instead of
-			// the tick's ~30MB floor.
-			onAppLifecycle(true)
-			cx.SetImageCacheLimit(0)
-			reclaim = time.AfterFunc(2*time.Second, func() {
-				debug.FreeOSMemory()
-				trimWorkingSet()
-			})
-		} else {
-			// Resume UI producers and refresh the kernel status the
-			// dashboard shows (probes were paused while in the tray).
-			onAppLifecycle(false)
-			cx.SetImageCacheLimit(2 << 20)
-			// Startup and every tray restore must repaint: the shell clears
-			// its lists while hidden. If the pixels never change the
-			// renderer's frame gate is stuck; the watchdog kicks it open.
-			startFrameWatchdog(cx, cx.CurrentWindow())
-		}
-	})
 	if window := cx.CurrentWindow(); window != nil {
 		window.OnClosing(cx, func(event *core.WindowClosing) { event.Cancel(); window.Hide() })
 	}
@@ -177,9 +140,7 @@ func Main(root func(*core.Scope) core.Node, width, height core.Points) {
 		// UI one-shot task: skip if the window already went to the tray.
 		reclaim.Do(func() {
 			time.AfterFunc(3*time.Second, func() {
-				if !appBackground.Load() {
-					debug.FreeOSMemory()
-				}
+				debug.FreeOSMemory()
 			})
 		})
 		return node
