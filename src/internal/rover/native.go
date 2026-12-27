@@ -4727,6 +4727,9 @@ func appServiceAction(action string) error {
 	switch action {
 	case "install":
 		err := installService(binary)
+		if errors.Is(err, errElevationCanceled) {
+			return nil
+		}
 		refreshStatus()
 		// Tauri syncs DNS and regenerates config after roverservice:install succeeds.
 		if err == nil {
@@ -4745,6 +4748,9 @@ func appServiceAction(action string) error {
 			}
 		}
 		err := uninstallService(binary)
+		if errors.Is(err, errElevationCanceled) {
+			return nil
+		}
 		refreshStatus()
 		if err == nil {
 			mu.Lock()

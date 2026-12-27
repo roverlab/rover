@@ -513,6 +513,16 @@ function TrafficStatsCard(props: { data: ViewData }) {
   );
 }
 
+// 后端原始退出码/提权错误不直接展示在界面上，统一转成简短提示走全局 Toast。
+function serviceActionError(action: string, error: unknown) {
+  const raw = String(error);
+  const label = action === "install" ? "RoverService 安装失败" : "RoverService 卸载失败";
+  if (/error status \d+|must be run as root|must be run as Administrator/i.test(raw)) {
+    return `${label}，请检查系统授权后重试`;
+  }
+  return `${label}：${raw}`;
+}
+
 function DashboardPage(props: { data: () => ViewData; onRefresh: () => void }) {
   const running = () => props.data().running;
   // 启动/停止内核进行中：按钮显示加载动画并忽略重复点击。
@@ -554,7 +564,12 @@ function DashboardPage(props: { data: () => ViewData; onRefresh: () => void }) {
       // 安装成功后再继续开启 TUN；安装失败则直接提示错误。
       if (next && serviceStatusKnown() && !serviceInstalled()) {
         showToast("正在安装 RoverService...");
-        await serviceAction("install");
+        try {
+          await serviceAction("install");
+        } catch (error) {
+          showToast(serviceActionError("install", error));
+          return;
+        }
       }
       await tunMode(next);
       showToast(next ? "TUN 已启用" : "TUN 已关闭");
@@ -598,7 +613,6 @@ function DashboardPage(props: { data: () => ViewData; onRefresh: () => void }) {
           </View>
         </View>
       </Scroll>
-      <Toast text={toastText()} />
     </View>
   );
 }
@@ -697,7 +711,7 @@ function SettingsPage(props: { data: () => ViewData; onSaved: () => void }) {
       action();
       message.set("");
     } catch (error) {
-      message.set(String(error));
+      showToast(String(error));
     }
   };
   const runSafeAsync = async (action: () => Promise<unknown>) => {
@@ -705,7 +719,7 @@ function SettingsPage(props: { data: () => ViewData; onSaved: () => void }) {
       await action();
       message.set("");
     } catch (error) {
-      message.set(String(error));
+      showToast(String(error));
     }
   };
   let settings: Record<string, string> = {};
@@ -797,34 +811,34 @@ function SettingsPage(props: { data: () => ViewData; onSaved: () => void }) {
       void refreshDNSStatus();
       props.onSaved();
     } catch (error) {
-      message.set(String(error));
+      showToast(String(error));
     }
   };
   const save = () => {
     const value = port().trim();
     if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 65535) {
-      message.set("端口必须是 1-65535 之间的数字");
+      showToast("端口必须是 1-65535 之间的数字");
       return;
     }
     const dnsPortValue = dnsPort().trim();
     if (!/^\d+$/.test(dnsPortValue) || Number(dnsPortValue) < 1 || Number(dnsPortValue) > 65535) {
-      message.set("DNS 服务端口必须是 1-65535 之间的数字");
+      showToast("DNS 服务端口必须是 1-65535 之间的数字");
       return;
     }
     const dnsProxyValue = dnsProxyPort().trim();
     if (!/^\d+$/.test(dnsProxyValue) || Number(dnsProxyValue) < 1 || Number(dnsProxyValue) > 65535) {
-      message.set("DNS 代理端口必须是 1-65535 之间的数字");
+      showToast("DNS 代理端口必须是 1-65535 之间的数字");
       return;
     }
     const chain = currentChain();
     const frontError = validateChainHop(chain.front, "前置代理");
     if (frontError) {
-      message.set(frontError);
+      showToast(frontError);
       return;
     }
     const backError = validateChainHop(chain.back, "后置代理");
     if (backError) {
-      message.set(backError);
+      showToast(backError);
       return;
     }
     const entries: Array<[string, string]> = [
@@ -852,7 +866,7 @@ function SettingsPage(props: { data: () => ViewData; onSaved: () => void }) {
       message.set("设置已保存");
       props.onSaved();
     } catch (error) {
-      message.set(String(error));
+      showToast(String(error));
     }
   };
   const showConfig = async () => {
@@ -872,7 +886,7 @@ function SettingsPage(props: { data: () => ViewData; onSaved: () => void }) {
       await setAutoLaunch(next);
       launchAtLogin.set(next);
     } catch (error) {
-      message.set(String(error));
+      showToast(String(error));
     }
   };
   const exportPack = async () => {
@@ -882,7 +896,7 @@ function SettingsPage(props: { data: () => ViewData; onSaved: () => void }) {
       const path = await exportConfig("");
       if (path) message.set("配置已导出");
     } catch (error) {
-      message.set(String(error));
+      showToast(String(error));
     } finally {
       exporting.set(false);
     }
@@ -898,7 +912,7 @@ function SettingsPage(props: { data: () => ViewData; onSaved: () => void }) {
         props.onSaved();
       }
     } catch (error) {
-      message.set(String(error));
+      showToast(String(error));
     } finally {
       importing.set(false);
     }
@@ -1135,8 +1149,8 @@ function SettingsPage(props: { data: () => ViewData; onSaved: () => void }) {
                 <SettingRow title="RoverService 服务" desc="提供 TUN、DNS 服务与特权内核启停能力">
                   <View class="flex-row items-center gap-2">
                     <Text testID="service-status" class="text-[11px] text-[#646f82] dark:text-[#8d99ab]">服务：{props.data().service?.installed || props.data().service?.binaryInstalled ? (props.data().service?.running ? (props.data().service?.singboxRunning ? "运行中 · 内核已启动" : "运行中") : "已安装") : "未安装"}</Text>
-                    <Btn testID="service-install" text="安装" icon="download" size="sm" variant="secondary" loading={serviceBusy() === "install"} onPress={() => { void runSafeAsync(async () => { serviceBusy.set("install"); try { await serviceAction("install"); props.onSaved(); } finally { serviceBusy.set(""); } }); }} />
-                    <Btn testID="service-uninstall" text="卸载" icon="trash" size="sm" variant="secondary" loading={serviceBusy() === "uninstall"} onPress={() => { void runSafeAsync(async () => { serviceBusy.set("uninstall"); try { await serviceAction("uninstall"); props.onSaved(); } finally { serviceBusy.set(""); } }); }} />
+                    <Btn testID="service-install" text="安装" icon="download" size="sm" variant="secondary" loading={serviceBusy() === "install"} onPress={() => { void (async () => { serviceBusy.set("install"); try { await serviceAction("install"); props.onSaved(); } catch (error) { showToast(serviceActionError("install", error)); } finally { serviceBusy.set(""); } })(); }} />
+                    <Btn testID="service-uninstall" text="卸载" icon="trash" size="sm" variant="secondary" loading={serviceBusy() === "uninstall"} onPress={() => { void (async () => { serviceBusy.set("uninstall"); try { await serviceAction("uninstall"); props.onSaved(); } catch (error) { showToast(serviceActionError("uninstall", error)); } finally { serviceBusy.set(""); } })(); }} />
                   </View>
                 </SettingRow>
                 <SettingRow title="系统代理" desc="通过系统网络设置将流量转发到本机代理端口">
@@ -1394,6 +1408,7 @@ function App() {
         </View>
         <TitleBar testID="window-titlebar" class="bg-[#f3f4f6] dark:bg-[#0d1015]" style={{ position: "absolute", top: 0, left: 0, right: 0, height: 40 }} />
       </View>
+      <Toast text={toastText()} />
     </View>
   );
 }

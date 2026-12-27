@@ -305,6 +305,9 @@ func installService(binary string) error {
 		)
 		return runElevatedScript(script, "install")
 	}
+	if runtime.GOOS == "darwin" {
+		return installMacOSHelper(binary)
+	}
 	return runCommand(binary, "install")
 }
 func uninstallService(binary string) error {
@@ -316,6 +319,9 @@ func uninstallService(binary string) error {
 			psSingleQuote(target), psSingleQuote(target), psSingleQuote(target), psSingleQuote(targetDir),
 		)
 		return runElevatedScript(script, "uninstall")
+	}
+	if runtime.GOOS == "darwin" {
+		return runMacOSAdminScript(macOSUninstallScript(), "uninstall")
 	}
 	if binary == "" {
 		return errors.New("未找到 roverservice 可执行文件")
@@ -386,6 +392,132 @@ func runElevatedPowerShell(script string) error {
 		return fmt.Errorf("提权操作失败：%s %s", err, strings.TrimSpace(decodeWindowsOutput(out)))
 	}
 	return nil
+}
+
+// errElevationCanceled marks a dismissed macOS administrator authorization
+// dialog. Callers treat it as a no-op instead of showing an error, matching
+// Electron's isUserCanceled result.
+var errElevationCanceled = errors.New("用户已取消授权")
+
+const (
+	macOSHelperDir    = "/Library/PrivilegedHelperTools"
+	macOSHelperBinary = macOSHelperDir + "/roverservice"
+	macOSSocketPath   = "/var/run/roverservice.sock"
+	macOSPidPath      = "/var/run/roverservice.pid"
+)
+
+// macOSTempDir is /tmp in production; overridden in tests.
+var macOSTempDir = "/tmp"
+
+// shellSingleQuote quotes a path for /bin/sh, escaping embedded single quotes.
+func shellSingleQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+func macOSInstallScript(tempBinary string) string {
+	temp := shellSingleQuote(tempBinary)
+	dir := shellSingleQuote(macOSHelperDir)
+	target := shellSingleQuote(macOSHelperBinary)
+	return fmt.Sprintf(`set -e
+if [ ! -f %s ]; then
+    echo "Error: Temp binary not found: %s" >&2
+    exit 1
+fi
+mkdir -p %s
+cp %s %s
+chmod 755 %s
+chown root:wheel %s
+codesign --sign - %s 2>/dev/null || true
+%s install
+rm -f %s
+`, temp, temp, dir, temp, target, target, target, target, target, temp)
+}
+
+func macOSUninstallScript() string {
+	target := shellSingleQuote(macOSHelperBinary)
+	return fmt.Sprintf(`%s uninstall 2>/dev/null || true
+rm -f %s
+rm -f %s
+rm -f %s
+`, target, target, shellSingleQuote(macOSSocketPath), shellSingleQuote(macOSPidPath))
+}
+
+func macOSAppleScript(scriptPath string) string {
+	return fmt.Sprintf(`do shell script "/bin/sh %s" with administrator privileges`, shellSingleQuote(scriptPath))
+}
+
+func isElevationCanceled(output []byte) bool {
+	text := string(output)
+	return strings.Contains(text, "User canceled") ||
+		strings.Contains(text, "User cancelled") ||
+		strings.Contains(text, "用户取消") ||
+		strings.Contains(text, "用户已取消") ||
+		strings.Contains(text, "(-128)")
+}
+
+var runOSAScript = func(appleScript string) ([]byte, error) {
+	return exec.Command("osascript", "-e", appleScript).CombinedOutput()
+}
+
+// runMacOSAdminScript mirrors Electron's runWithAdminPrivileges: write a temp
+// script and let osascript run it with administrator privileges, which shows
+// the system authorization dialog. The script file keeps shell quoting simple.
+func runMacOSAdminScript(script, kind string) error {
+	tempScript, err := os.CreateTemp(macOSTempDir, "rover-"+kind+"-*.sh")
+	if err != nil {
+		return fmt.Errorf("Failed to write temp script: %w", err)
+	}
+	scriptPath := tempScript.Name()
+	defer os.Remove(scriptPath)
+	if err := tempScript.Chmod(0700); err != nil {
+		tempScript.Close()
+		return fmt.Errorf("Failed to write temp script: %w", err)
+	}
+	if _, err := tempScript.WriteString(strings.TrimSpace(script) + "\n"); err != nil {
+		tempScript.Close()
+		return fmt.Errorf("Failed to write temp script: %w", err)
+	}
+	if err := tempScript.Close(); err != nil {
+		return fmt.Errorf("Failed to write temp script: %w", err)
+	}
+	out, err := runOSAScript(macOSAppleScript(scriptPath))
+	if err == nil {
+		return nil
+	}
+	if isElevationCanceled(out) {
+		return errElevationCanceled
+	}
+	detail := strings.TrimSpace(string(out))
+	if detail == "" {
+		detail = err.Error()
+	}
+	return errors.New(detail)
+}
+
+// installMacOSHelper mirrors Electron's installMacOS. The binary is first
+// copied to /tmp as the normal user so the privileged script can read it
+// without hitting macOS TCC restrictions on user directories.
+func installMacOSHelper(binary string) error {
+	tempBinary, err := os.CreateTemp(macOSTempDir, "roverservice-temp-")
+	if err != nil {
+		return fmt.Errorf("Failed to prepare binary for installation: %w", err)
+	}
+	tempPath := tempBinary.Name()
+	defer os.Remove(tempPath)
+	source, err := os.Open(binary)
+	if err != nil {
+		tempBinary.Close()
+		return fmt.Errorf("Failed to prepare binary for installation: %w", err)
+	}
+	defer source.Close()
+	if _, err := io.Copy(tempBinary, source); err != nil {
+		tempBinary.Close()
+		return fmt.Errorf("Failed to prepare binary for installation: %w", err)
+	}
+	if err := tempBinary.Close(); err != nil {
+		return fmt.Errorf("Failed to prepare binary for installation: %w", err)
+	}
+	return runMacOSAdminScript(macOSInstallScript(tempPath), "install")
 }
 
 func setSystemProxy(enable bool, host string, port int) error {
