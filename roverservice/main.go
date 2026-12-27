@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,8 +29,8 @@ import (
 )
 
 const (
-// API version
-APIVersion = "1.1.1"
+	// API version
+	APIVersion = "1.1.1"
 	// Default HTTP timeout
 	DefaultTimeout = 30 * time.Second
 	// Service name
@@ -413,6 +414,9 @@ func handleSingboxStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := cmd.Start(); err != nil {
+		if logWriter != nil {
+			logWriter.Close()
+		}
 		sendError(w, http.StatusInternalServerError, "Failed to start sing-box", err)
 		return
 	}
@@ -426,19 +430,25 @@ func handleSingboxStart(w http.ResponseWriter, r *http.Request) {
 	singboxBinaryPath = req.BinaryPath
 	singboxMu.Unlock()
 
-	logInfo("Started sing-box with PID %d, config: %s", singboxPID, req.ConfigPath)
+	startedPID := cmd.Process.Pid
+	logInfo("Started sing-box with PID %d, config: %s", startedPID, req.ConfigPath)
 
 	// Wait for process to exit in goroutine
 	go func() {
 		err := cmd.Wait()
 		singboxMu.Lock()
-		if err != nil {
-			logInfo("sing-box process %d exited with error: %v", singboxPID, err)
-		} else {
-			logInfo("sing-box process %d exited normally", singboxPID)
+		if singboxProcess == cmd {
+			if err != nil {
+				logInfo("sing-box process %d exited with error: %v", startedPID, err)
+			} else {
+				logInfo("sing-box process %d exited normally", startedPID)
+			}
+			singboxProcess = nil
+			singboxPID = 0
+			singboxStartTime = 0
+		} else if err != nil {
+			logInfo("previous sing-box process %d exited with error: %v", startedPID, err)
 		}
-		singboxPID = 0
-		singboxStartTime = 0
 		singboxMu.Unlock()
 		if logWriter != nil {
 			logWriter.Close()
@@ -450,18 +460,19 @@ func handleSingboxStart(w http.ResponseWriter, r *http.Request) {
 
 	// Brief lock: verify and respond
 	singboxMu.Lock()
+	current := singboxProcess == cmd
 	pid := singboxPID
 	st := singboxStartTime
 	cfg := singboxConfigPath
 	bin := singboxBinaryPath
 	singboxMu.Unlock()
 
-	if pid > 0 && isProcessAlive(pid) {
+	if current && pid == startedPID && isProcessAlive(pid) {
 		sendSuccess(w, map[string]interface{}{
 			"pid":        pid,
 			"startTime":  st,
 			"configPath": cfg,
-			"binaryPath":  bin,
+			"binaryPath": bin,
 		}, "sing-box started successfully")
 	} else {
 		sendError(w, http.StatusInternalServerError, "sing-box started but exited immediately", nil)
@@ -988,6 +999,7 @@ func createHTTPServer() *http.Server {
 		Handler:      mux,
 		ReadTimeout:  DefaultTimeout,
 		WriteTimeout: DefaultTimeout,
+		IdleTimeout:  15 * time.Second,
 	}
 
 	return server
@@ -1091,7 +1103,20 @@ func uninstallUnix(s service.Service) {
 	}
 }
 
+// defaultGoMemoryLimit is a soft target for Go-managed memory, not a cap on
+// process RSS or Windows private bytes. Prefer an explicit GOMEMLIMIT.
+const defaultGoMemoryLimit = 48 << 20
+
+func applyMemoryLimit() {
+	if os.Getenv("GOMEMLIMIT") != "" {
+		return
+	}
+	debug.SetMemoryLimit(defaultGoMemoryLimit)
+}
+
 func main() {
+	applyMemoryLimit()
+
 	// Check if running with elevated privileges
 	if runtime.GOOS == "windows" {
 		// Windows: Check if running as Administrator

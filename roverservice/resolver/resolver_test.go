@@ -2,6 +2,7 @@
 package resolver
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -15,6 +16,8 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"testing"
@@ -117,7 +120,7 @@ func makeDNSResponse(req *dns.Msg, qtype uint16, answers []string) *dns.Msg {
 			})
 		case dns.TypeAAAA:
 			m.Answer = append(m.Answer, &dns.AAAA{
-				Hdr: dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 300},
+				Hdr:  dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 300},
 				AAAA: net.ParseIP(ans),
 			})
 		}
@@ -142,7 +145,7 @@ func simpleDNSHandler(domain string, ips []string) dns.HandlerFunc {
 					}
 					if q.Qtype == dns.TypeAAAA {
 						m.Answer = append(m.Answer, &dns.AAAA{
-							Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 300},
+							Hdr:  dns.RR_Header{Name: q.Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 300},
 							AAAA: net.ParseIP(ip),
 						})
 					}
@@ -431,7 +434,7 @@ func TestBootstrapCacheConcurrent(t *testing.T) {
 // ======================================================================
 
 func TestResolveHost_IPInput(t *testing.T) {
-	ip, err := resolveHost("8.8.8.8", nil)
+	ip, err := resolveHostContext(context.Background(), "8.8.8.8", nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -441,7 +444,7 @@ func TestResolveHost_IPInput(t *testing.T) {
 }
 
 func TestResolveHost_IPv6Input(t *testing.T) {
-	ip, err := resolveHost("::1", nil)
+	ip, err := resolveHostContext(context.Background(), "::1", nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -452,7 +455,7 @@ func TestResolveHost_IPv6Input(t *testing.T) {
 
 func TestResolveHost_NoBootstrap(t *testing.T) {
 	clearBootstrapCache()
-	_, err := resolveHost("dns.google", nil)
+	_, err := resolveHostContext(context.Background(), "dns.google", nil)
 	if err == nil {
 		t.Fatal("expected error for hostname without bootstrap, got nil")
 	}
@@ -463,7 +466,7 @@ func TestResolveHost_WithBootstrap(t *testing.T) {
 	bootstrapAddr, cleanup := startMockUDPServer(t, simpleDNSHandler("dns.google", []string{"8.8.8.8"}))
 	defer cleanup()
 
-	ip, err := resolveHost("dns.google", []string{bootstrapAddr})
+	ip, err := resolveHostContext(context.Background(), "dns.google", []string{bootstrapAddr})
 	if err != nil {
 		t.Fatalf("resolveHost failed: %v", err)
 	}
@@ -476,7 +479,7 @@ func TestResolveHost_CacheHit(t *testing.T) {
 	clearBootstrapCache()
 	setCachedIP("cached.example", "10.20.30.40", 5*time.Minute)
 
-	ip, err := resolveHost("cached.example", nil)
+	ip, err := resolveHostContext(context.Background(), "cached.example", nil)
 	if err != nil {
 		t.Fatalf("resolveHost failed: %v", err)
 	}
@@ -492,7 +495,7 @@ func TestResolveHost_CacheHit(t *testing.T) {
 func TestPlainDNSResolve_UDP(t *testing.T) {
 	addr, cleanup := startMockUDPServer(t, simpleDNSHandler("example.com", []string{"93.184.216.34"}))
 	defer cleanup()
-	ip, err := plainDNSResolve("example.com", []string{addr}, dns.TypeA)
+	ip, err := plainDNSResolve(context.Background(), "example.com", []string{addr}, dns.TypeA)
 	if err != nil {
 		t.Fatalf("plainDNSResolve failed: %v", err)
 	}
@@ -504,7 +507,7 @@ func TestPlainDNSResolve_UDP(t *testing.T) {
 func TestPlainDNSResolve_TCP(t *testing.T) {
 	addr, cleanup := startMockTCPServer(t, simpleDNSHandler("example.com", []string{"93.184.216.34"}))
 	defer cleanup()
-	ip, err := plainDNSResolve("example.com", []string{"tcp://" + addr}, dns.TypeA)
+	ip, err := plainDNSResolve(context.Background(), "example.com", []string{"tcp://" + addr}, dns.TypeA)
 	if err != nil {
 		t.Fatalf("plainDNSResolve failed: %v", err)
 	}
@@ -514,14 +517,14 @@ func TestPlainDNSResolve_TCP(t *testing.T) {
 }
 
 func TestPlainDNSResolve_NoBootstrap(t *testing.T) {
-	_, err := plainDNSResolve("example.com", []string{}, dns.TypeA)
+	_, err := plainDNSResolve(context.Background(), "example.com", []string{}, dns.TypeA)
 	if err == nil {
 		t.Fatal("expected error with no bootstrap, got nil")
 	}
 }
 
 func TestPlainDNSResolve_AllFail(t *testing.T) {
-	_, err := plainDNSResolve("example.com", []string{"0.0.0.0:1"}, dns.TypeA)
+	_, err := plainDNSResolve(context.Background(), "example.com", []string{"0.0.0.0:1"}, dns.TypeA)
 	if err == nil {
 		t.Fatal("expected error when all bootstrap servers fail, got nil")
 	}
@@ -530,7 +533,7 @@ func TestPlainDNSResolve_AllFail(t *testing.T) {
 func TestPlainDNSResolve_FallbackToNext(t *testing.T) {
 	goodAddr, cleanup := startMockUDPServer(t, simpleDNSHandler("test.com", []string{"10.0.0.1"}))
 	defer cleanup()
-	ip, err := plainDNSResolve("test.com", []string{"0.0.0.0:1", goodAddr}, dns.TypeA)
+	ip, err := plainDNSResolve(context.Background(), "test.com", []string{"0.0.0.0:1", goodAddr}, dns.TypeA)
 	if err != nil {
 		t.Fatalf("plainDNSResolve failed: %v", err)
 	}
@@ -952,7 +955,7 @@ func TestFallbackDNS_AllFail(t *testing.T) {
 // ======================================================================
 
 func TestBuildUpstreamFromAddr_UDP_IP(t *testing.T) {
-	up, err := buildUpstreamFromAddr("8.8.8.8", newDirectDialer(), "", "", "", "", nil)
+	up, err := buildUpstreamFromAddr(context.Background(), "8.8.8.8", newDirectDialer(), "", "", "", "", nil)
 	if err != nil {
 		t.Fatalf("buildUpstreamFromAddr failed: %v", err)
 	}
@@ -963,7 +966,7 @@ func TestBuildUpstreamFromAddr_UDP_IP(t *testing.T) {
 }
 
 func TestBuildUpstreamFromAddr_TCP_IP(t *testing.T) {
-	up, err := buildUpstreamFromAddr("tcp://8.8.8.8:53", newDirectDialer(), "", "", "", "", nil)
+	up, err := buildUpstreamFromAddr(context.Background(), "tcp://8.8.8.8:53", newDirectDialer(), "", "", "", "", nil)
 	if err != nil {
 		t.Fatalf("buildUpstreamFromAddr failed: %v", err)
 	}
@@ -974,7 +977,7 @@ func TestBuildUpstreamFromAddr_TCP_IP(t *testing.T) {
 }
 
 func TestBuildUpstreamFromAddr_DoH(t *testing.T) {
-	up, err := buildUpstreamFromAddr("https://dns.google/dns-query", newDirectDialer(), "", "", "", "", nil)
+	up, err := buildUpstreamFromAddr(context.Background(), "https://dns.google/dns-query", newDirectDialer(), "", "", "", "", nil)
 	if err != nil {
 		t.Fatalf("buildUpstreamFromAddr failed: %v", err)
 	}
@@ -984,7 +987,7 @@ func TestBuildUpstreamFromAddr_DoH(t *testing.T) {
 }
 
 func TestBuildUpstreamFromAddr_DoT(t *testing.T) {
-	up, err := buildUpstreamFromAddr("tls://dns.google:853", newDirectDialer(), "", "", "", "", nil)
+	up, err := buildUpstreamFromAddr(context.Background(), "tls://dns.google:853", newDirectDialer(), "", "", "", "", nil)
 	if err != nil {
 		t.Fatalf("buildUpstreamFromAddr failed: %v", err)
 	}
@@ -995,9 +998,9 @@ func TestBuildUpstreamFromAddr_DoT(t *testing.T) {
 
 func TestBuildUpstreamFromAddr_UDP_DomainWithBootstrap(t *testing.T) {
 	clearBootstrapCache()
-	setCachedIP("dns.example", "8.8.4.4", 5*time.Minute)
+	setCachedIP(bootstrapKey("dns.example", []string{"8.8.8.8"}), "8.8.4.4", 5*time.Minute)
 
-	up, err := buildUpstreamFromAddr("udp://dns.example", newDirectDialer(), "", "", "", "", []string{"8.8.8.8"})
+	up, err := buildUpstreamFromAddr(context.Background(), "udp://dns.example", newDirectDialer(), "", "", "", "", []string{"8.8.8.8"})
 	if err != nil {
 		t.Fatalf("buildUpstreamFromAddr failed: %v", err)
 	}
@@ -1013,7 +1016,7 @@ func TestBuildUpstreamFromAddr_UDP_DomainWithBootstrap(t *testing.T) {
 
 func TestBuildUpstreams_DirectMode(t *testing.T) {
 	clearBootstrapCache()
-	upstreams, err := buildUpstreams([]string{"8.8.8.8", "tcp://1.1.1.1:53"}, "", "", "", "", nil)
+	upstreams, err := buildUpstreams(context.Background(), []string{"8.8.8.8", "tcp://1.1.1.1:53"}, "", "", "", "", nil)
 	if err != nil {
 		t.Fatalf("buildUpstreams failed: %v", err)
 	}
@@ -1023,7 +1026,7 @@ func TestBuildUpstreams_DirectMode(t *testing.T) {
 }
 
 func TestBuildUpstreams_EmptyAddrs(t *testing.T) {
-	upstreams, err := buildUpstreams([]string{}, "", "", "", "", nil)
+	upstreams, err := buildUpstreams(context.Background(), []string{}, "", "", "", "", nil)
 	if err != nil {
 		t.Fatalf("buildUpstreams failed: %v", err)
 	}
@@ -1034,7 +1037,7 @@ func TestBuildUpstreams_EmptyAddrs(t *testing.T) {
 
 func TestBuildUpstreams_SkipsEmpty(t *testing.T) {
 	clearBootstrapCache()
-	upstreams, err := buildUpstreams([]string{"8.8.8.8", "", "  ", "tcp://1.1.1.1:53"}, "", "", "", "", nil)
+	upstreams, err := buildUpstreams(context.Background(), []string{"8.8.8.8", "", "  ", "tcp://1.1.1.1:53"}, "", "", "", "", nil)
 	if err != nil {
 		t.Fatalf("buildUpstreams failed: %v", err)
 	}
@@ -1131,23 +1134,18 @@ func startSOCKS5Proxy(t *testing.T) (string, func()) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	var closed bool
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
-				if !closed {
-					t.Logf("SOCKS5 proxy accept error: %v", err)
-				}
 				return
 			}
 			go handleSOCKS5Connect(t, conn)
 		}
 	}()
 	return ln.Addr().String(), func() {
-		closed = true
 		ln.Close()
 		<-done
 	}
@@ -1404,7 +1402,7 @@ func TestBuildUpstreams_SOCKS5Proxy(t *testing.T) {
 	proxyAddr, proxyCleanup := startSOCKS5Proxy(t)
 	defer proxyCleanup()
 
-	upstreams, err := buildUpstreams(
+	upstreams, err := buildUpstreams(context.Background(),
 		[]string{"8.8.8.8", "tcp://1.1.1.1:53"},
 		"socks5", proxyAddr, "", "", nil,
 	)
@@ -1475,7 +1473,7 @@ func TestIntegration_DirectUDP_FullPipeline(t *testing.T) {
 	dnsAddr, cleanup := startMockUDPServer(t, simpleDNSHandler("integration.com", []string{"10.20.30.40"}))
 	defer cleanup()
 
-	upstreams, err := buildUpstreams([]string{dnsAddr}, "", "", "", "", nil)
+	upstreams, err := buildUpstreams(context.Background(), []string{dnsAddr}, "", "", "", "", nil)
 	if err != nil {
 		t.Fatalf("buildUpstreams failed: %v", err)
 	}
@@ -1498,7 +1496,7 @@ func TestIntegration_DirectTCP_FullPipeline(t *testing.T) {
 	dnsAddr, cleanup := startMockTCPServer(t, simpleDNSHandler("integration.com", []string{"10.20.30.41"}))
 	defer cleanup()
 
-	upstreams, err := buildUpstreams([]string{"tcp://" + dnsAddr}, "", "", "", "", nil)
+	upstreams, err := buildUpstreams(context.Background(), []string{"tcp://" + dnsAddr}, "", "", "", "", nil)
 	if err != nil {
 		t.Fatalf("buildUpstreams failed: %v", err)
 	}
@@ -1524,7 +1522,7 @@ func TestIntegration_SOCKS5_TCP_FullPipeline(t *testing.T) {
 	proxyAddr, proxyCleanup := startSOCKS5Proxy(t)
 	defer proxyCleanup()
 
-	upstreams, err := buildUpstreams(
+	upstreams, err := buildUpstreams(context.Background(),
 		[]string{"tcp://" + dnsAddr},
 		"socks5", proxyAddr, "", "", nil,
 	)
@@ -1550,7 +1548,7 @@ func TestIntegration_FallbackAfterUpstreamFail(t *testing.T) {
 	fbAddr, fbCleanup := startMockUDPServer(t, simpleDNSHandler("fallback-int.com", []string{"10.20.30.43"}))
 	defer fbCleanup()
 
-	upstreams, _ := buildUpstreams([]string{"0.0.0.0:1"}, "", "", "", "", nil)
+	upstreams, _ := buildUpstreams(context.Background(), []string{"0.0.0.0:1"}, "", "", "", "", nil)
 	r, _ := NewResolver(upstreams, WithFallback([]string{fbAddr}))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1573,11 +1571,9 @@ func TestIntegration_BootstrapResolvesUpstreamDomain(t *testing.T) {
 	upstreamAddr, upCleanup := startMockUDPServer(t, simpleDNSHandler("final.example", []string{"10.30.40.50"}))
 	defer upCleanup()
 
-	host, port, _ := net.SplitHostPort(upstreamAddr)
-	// Pre-set cache so buildUpstreamFromAddr can resolve the domain
-	setCachedIP("dns.upstream.test", host, 5*time.Minute)
+	_, port, _ := net.SplitHostPort(upstreamAddr)
 
-	upstreams, err := buildUpstreams(
+	upstreams, err := buildUpstreams(context.Background(),
 		[]string{fmt.Sprintf("udp://dns.upstream.test:%s", port)},
 		"", "", "", "",
 		[]string{bootstrapAddr},
@@ -1596,5 +1592,538 @@ func TestIntegration_BootstrapResolvesUpstreamDomain(t *testing.T) {
 	a := resp.Answer[0].(*dns.A)
 	if a.A.String() != "10.30.40.50" {
 		t.Errorf("got IP %s, want 10.30.40.50", a.A.String())
+	}
+}
+
+func TestBootstrapCacheEvictsExpiredAndStaysBounded(t *testing.T) {
+	clearBootstrapCache()
+	defer clearBootstrapCache()
+
+	// Expired entries are removed on the next insert.
+	setCachedIP("expired.test", "1.2.3.4", -time.Second)
+	if _, ok := getCachedIP("expired.test"); ok {
+		t.Fatal("expired entry should not be returned")
+	}
+	setCachedIP("fresh.test", "5.6.7.8", time.Minute)
+	bsCacheMu.RLock()
+	_, hasExpired := bsCache["expired.test"]
+	bsCacheMu.RUnlock()
+	if hasExpired {
+		t.Fatal("expired entry was not evicted")
+	}
+
+	// Cache size never exceeds the cap.
+	for i := 0; i < bootstrapCacheMaxLen+50; i++ {
+		setCachedIP(fmt.Sprintf("host-%d.test", i), "127.0.0.1", time.Minute)
+	}
+	bsCacheMu.RLock()
+	size := len(bsCache)
+	bsCacheMu.RUnlock()
+	if size > bootstrapCacheMaxLen {
+		t.Fatalf("cache size %d exceeds cap %d", size, bootstrapCacheMaxLen)
+	}
+
+	// Existing keys can still be refreshed while the cache is full.
+	setCachedIP("host-0.test", "9.9.9.9", time.Minute)
+	if ip, ok := getCachedIP("host-0.test"); !ok || ip != "9.9.9.9" {
+		t.Fatalf("refresh at cap: got %q ok=%v, want 9.9.9.9", ip, ok)
+	}
+}
+
+// startStalledTLSServer accepts TLS connections, completes the handshake,
+// reads the DNS query and then never replies.
+func startStalledTLSServer(t *testing.T) (string, func()) {
+	t.Helper()
+	cert, err := generateTestServerCert()
+	if err != nil {
+		t.Fatalf("generate cert: %v", err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		t.Fatalf("tls listen: %v", err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+			go func(c net.Conn) {
+				tc, ok := c.(*tls.Conn)
+				if !ok {
+					return
+				}
+				if err := tc.Handshake(); err != nil {
+					return
+				}
+				io.Copy(io.Discard, tc) // consume query, never write a response
+			}(c)
+		}
+	}()
+	return ln.Addr().String(), func() {
+		ln.Close()
+		<-done
+		mu.Lock()
+		for _, c := range conns {
+			c.Close()
+		}
+		mu.Unlock()
+	}
+}
+
+func TestTLSUpstream_StalledServerTimesOutAndCancels(t *testing.T) {
+	addr, cleanup := startStalledTLSServer(t)
+	defer cleanup()
+	_, port, _ := net.SplitHostPort(addr)
+
+	newUp := func(timeout time.Duration) *tlsUpstream {
+		return &tlsUpstream{
+			addr:    addr,
+			host:    "dns.test",
+			port:    port,
+			tag:     "tls://dns.test",
+			timeout: timeout,
+			rootCAs: testCertPool,
+		}
+	}
+	req := new(dns.Msg)
+	req.SetQuestion("example.com.", dns.TypeA)
+
+	t.Run("upstream timeout bounds read", func(t *testing.T) {
+		up := newUp(150 * time.Millisecond)
+		start := time.Now()
+		errc := make(chan error, 1)
+		go func() {
+			_, err := up.exchange(context.Background(), req)
+			errc <- err
+		}()
+		select {
+		case err := <-errc:
+			if err == nil {
+				t.Fatal("expected error from stalled DoT server")
+			}
+			if elapsed := time.Since(start); elapsed > 2*time.Second {
+				t.Fatalf("exchange took %s, want bounded by ~150ms timeout", elapsed)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("DoT exchange blocked past its timeout; stalled upstream leaks goroutine/socket")
+		}
+	})
+
+	t.Run("context cancel unblocks read", func(t *testing.T) {
+		up := newUp(5 * time.Second)
+		ctx, cancel := context.WithCancel(context.Background())
+		start := time.Now()
+		errc := make(chan error, 1)
+		go func() {
+			_, err := up.exchange(ctx, req)
+			errc <- err
+		}()
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+		select {
+		case err := <-errc:
+			if err == nil {
+				t.Fatal("expected error after context cancel")
+			}
+			if elapsed := time.Since(start); elapsed > time.Second {
+				t.Fatalf("exchange took %s after cancel", elapsed)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("DoT exchange did not return after context cancel")
+		}
+	})
+}
+
+func TestPlainUpstream_SOCKS5StalledServerCancels(t *testing.T) {
+	proxyAddr, proxyCleanup := startSOCKS5Proxy(t)
+	defer proxyCleanup()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+		}
+	}()
+	defer func() {
+		ln.Close()
+		<-done
+		mu.Lock()
+		for _, c := range conns {
+			c.Close()
+		}
+		mu.Unlock()
+	}()
+
+	dialer, err := newSocks5Dialer(proxyAddr, "", "")
+	if err != nil {
+		t.Fatalf("newSocks5Dialer: %v", err)
+	}
+	host, port, _ := net.SplitHostPort(ln.Addr().String())
+	up := newPlainUpstream(AddrInfo{Protocol: "tcp", Host: host, Port: port}, dialer)
+	req := new(dns.Msg)
+	req.SetQuestion("example.com.", dns.TypeA)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	errc := make(chan error, 1)
+	go func() {
+		_, err := up.exchange(ctx, req)
+		errc <- err
+	}()
+	select {
+	case err := <-errc:
+		if err == nil {
+			t.Fatal("expected error from stalled SOCKS5 upstream")
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("exchange took %s, context was not honored", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("SOCKS5 exchange blocked after context deadline; stalled upstream leaks goroutine/socket")
+	}
+}
+
+// Observe the peer, not just the caller: a cancelled Dial can return an
+// error while a background goroutine remains blocked on the same socket.
+func TestStalledHandshakeReleasesSocket(t *testing.T) {
+	for _, protocol := range []string{"SOCKS5", "DoH"} {
+		t.Run(protocol, func(t *testing.T) {
+			ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			addr := ln.Addr().String()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			if protocol == "SOCKS5" {
+				d, err := newSocks5Dialer(addr, "", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				go func() {
+					c, err := d.DialContext(ctx, "tcp", "dns.test:53")
+					if c != nil {
+						c.Close()
+					}
+					done <- err
+				}()
+			} else {
+				u, err := newDoHUpstream(UpstreamConfig{URL: "https://" + addr + "/dns-query", Timeout: 300})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer u.closeIdleConnections()
+				go func() {
+					_, err := u.exchange(ctx, new(dns.Msg).SetQuestion("example.test.", dns.TypeA))
+					done <- err
+				}()
+			}
+			ln.SetDeadline(time.Now().Add(2 * time.Second))
+			c, err := ln.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			c.SetReadDeadline(time.Now().Add(2 * time.Second))
+			if _, err := io.ReadFull(c, make([]byte, 3)); err != nil {
+				t.Fatalf("handshake never started: %v", err)
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("stalled handshake succeeded")
+				}
+			case <-time.After(time.Second):
+				t.Fatal("caller did not return on cancel")
+			}
+			if _, err := io.Copy(io.Discard, c); err != nil {
+				if e, ok := err.(net.Error); !ok || e.Timeout() {
+					t.Fatalf("socket not released after request cancellation: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestResolverCacheExpiry(t *testing.T) {
+	s := NewServer("127.0.0.1:0", "", false)
+	defer s.clearResolvers()
+	req := httptest.NewRequest(http.MethodPost, "/dns-query", nil)
+	req.Header.Set("X-Upstreams", "https://127.0.0.1/dns-query")
+	first, release, err := s.getResolver(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	s.resolvers[resolverCacheKeyFromRequest(req)].lastUsed = time.Now().Add(-resolverCacheIdleTTL - time.Second)
+	second, release, err := s.getResolver(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if first == second {
+		t.Fatal("same-key hit revived an expired resolver")
+	}
+}
+
+func TestResolverRefreshesBusyBootstrap(t *testing.T) {
+	clearBootstrapCache()
+	defer clearBootstrapCache()
+	s := NewServer("127.0.0.1:0", "", false)
+	defer s.clearResolvers()
+	addr, cleanup := startMockUDPServer(t, simpleDNSHandler("busy.test", []string{"127.0.0.2"}))
+	defer cleanup()
+	req := httptest.NewRequest(http.MethodPost, "/dns-query", nil)
+	req.Header.Set("X-Upstreams", "busy.test")
+	req.Header.Set("X-Bootstrap-Addrs", addr)
+	key := bootstrapKey("busy.test", []string{addr})
+	setCachedIP(key, "127.0.0.1", time.Minute)
+	first, release, err := s.getResolver(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	entry := s.resolvers[resolverCacheKeyFromRequest(req)]
+	if entry == nil || !entry.expiresAt.Equal(bsCache[key].expiresAt) {
+		t.Fatal("resolver lifetime must follow the original IP expiry")
+	}
+	// Advance the two expirations, not the idle timestamp, without sleeping.
+	entry.expiresAt = time.Now().Add(-time.Second)
+	setCachedIP(key, "127.0.0.1", -time.Second)
+	second, release, err := s.getResolver(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if first == second || second.upstreams[0].(*plainUpstream).addr != "127.0.0.2:53" {
+		t.Fatal("cache hit pinned an expired IP")
+	}
+}
+
+func TestResolverBuildCancelledDuringBootstrap(t *testing.T) {
+	clearBootstrapCache()
+	defer clearBootstrapCache()
+	started := make(chan struct{}, 1)
+	addr, cleanup := startMockUDPServer(t, func(dns.ResponseWriter, *dns.Msg) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+	})
+	defer cleanup()
+	s := NewServer("127.0.0.1:0", "", false)
+	defer s.clearResolvers()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/dns-query", nil)
+	req.Header.Set("X-Upstreams", "slow.test")
+	req.Header.Set("X-Bootstrap-Addrs", addr)
+	done := make(chan error, 1)
+	go func() {
+		_, release, err := s.getResolver(req)
+		if release != nil {
+			release()
+		}
+		done <- err
+	}()
+	select {
+	case <-started:
+		cancel()
+	case <-time.After(2 * time.Second):
+		t.Fatal("bootstrap did not start")
+	}
+	select {
+	case err := <-done:
+		if err != context.Canceled || len(s.resolvers) != 0 {
+			t.Fatalf("cancelled build: err=%v cached=%d", err, len(s.resolvers))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("bootstrap outlived the cancelled request")
+	}
+}
+
+func TestResolverBootstrapIsolation(t *testing.T) {
+	clearBootstrapCache()
+	defer clearBootstrapCache()
+	s := NewServer("127.0.0.1:0", "", false)
+	defer s.clearResolvers()
+	for _, ip := range []string{"127.0.0.1", "127.0.0.2"} {
+		addr, cleanup := startMockUDPServer(t, simpleDNSHandler("up.test", []string{ip}))
+		defer cleanup()
+		req := httptest.NewRequest(http.MethodPost, "/dns-query", nil)
+		req.Header.Set("X-Upstreams", "up.test")
+		req.Header.Set("X-Bootstrap-Addrs", addr)
+		r, release, err := s.getResolver(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		if got := r.upstreams[0].(*plainUpstream).addr; got != ip+":53" {
+			t.Fatalf("got %s, want %s:53 from this bootstrap server", got, ip)
+		}
+	}
+}
+
+func TestServerResolverCacheReusesAndBounds(t *testing.T) {
+	s := NewServer("127.0.0.1:0", "", false)
+	defer s.clearResolvers()
+
+	req := httptest.NewRequest(http.MethodPost, "/dns-query", nil)
+	req.Header.Set("X-Upstreams", "8.8.8.8")
+	res1, rel1, err := s.getResolver(req)
+	if err != nil {
+		t.Fatalf("getResolver: %v", err)
+	}
+	rel1()
+	res2, rel2, err := s.getResolver(req)
+	if err != nil {
+		t.Fatalf("getResolver second: %v", err)
+	}
+	rel2()
+	if res1 != res2 {
+		t.Fatal("expected cached resolver to be reused for identical config")
+	}
+
+	for i := 0; i < resolverCacheMaxEntries+4; i++ {
+		r := httptest.NewRequest(http.MethodPost, "/dns-query", nil)
+		r.Header.Set("X-Upstreams", fmt.Sprintf("udp://10.0.0.%d:53", i+1))
+		res, release, err := s.getResolver(r)
+		if err != nil {
+			t.Fatalf("getResolver config %d: %v", i, err)
+		}
+		release()
+		_ = res
+	}
+	s.resolverMu.Lock()
+	size := len(s.resolvers)
+	s.resolverMu.Unlock()
+	if size > resolverCacheMaxEntries {
+		t.Fatalf("cache size %d exceeds cap %d", size, resolverCacheMaxEntries)
+	}
+
+	s.clearResolvers()
+	s.resolverMu.Lock()
+	size = len(s.resolvers)
+	s.resolverMu.Unlock()
+	if size != 0 {
+		t.Fatalf("expected cleared resolver cache, size=%d", size)
+	}
+	// After close, requests still get a resolver but it is not cached.
+	res3, rel3, err := s.getResolver(req)
+	if err != nil {
+		t.Fatalf("getResolver after clear: %v", err)
+	}
+	rel3()
+	s.resolverMu.Lock()
+	size = len(s.resolvers)
+	s.resolverMu.Unlock()
+	if size != 0 || res3 == nil {
+		t.Fatalf("resolver cached after close: size=%d res=%v", size, res3)
+	}
+
+	if _, _, err := s.getResolver(httptest.NewRequest(http.MethodPost, "/dns-query", nil)); err == nil {
+		t.Fatal("expected error without X-Upstreams header")
+	}
+}
+
+func TestCachedDoHReusesTLSAndClosesOnClear(t *testing.T) {
+	addr, cleanup := startMockDoHServer(t, simpleDNSHandler("reuse.test", []string{"127.0.0.1"}))
+	defer cleanup()
+	s := NewServer("127.0.0.1:0", "", false)
+	defer s.clearResolvers()
+	req := httptest.NewRequest(http.MethodPost, "/dns-query", nil)
+	req.Header.Set("X-Upstreams", "https://"+addr+"/dns-query")
+	r, release, err := s.getResolver(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	u := r.upstreams[0].(*dohUpstream)
+	u.transport.TLSClientConfig.RootCAs = testCertPool
+	for i, wantReuse := range []bool{false, true, false} {
+		if i == 2 {
+			s.clearResolvers()
+			defer u.closeIdleConnections()
+		}
+		got := make(chan bool, 1)
+		ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) { got <- info.Reused },
+		})
+		resp, err := r.Query(ctx, "reuse.test", dns.TypeA)
+		if err != nil || len(resp.Answer) != 1 {
+			t.Fatalf("query %d: %v, err=%v", i, resp, err)
+		}
+		if reused := <-got; reused != wantReuse {
+			t.Fatalf("query %d: reused=%v, want %v", i, reused, wantReuse)
+		}
+	}
+}
+
+func TestServeDoH_ReusesCachedResolver(t *testing.T) {
+	clearBootstrapCache()
+	dnsAddr, cleanup := startMockUDPServer(t, simpleDNSHandler("reuse.example", []string{"10.1.2.3"}))
+	defer cleanup()
+
+	s := NewServer("127.0.0.1:0", "", false)
+	defer s.clearResolvers()
+
+	query := new(dns.Msg)
+	query.SetQuestion("reuse.example.", dns.TypeA)
+	pack, err := query.Pack()
+	if err != nil {
+		t.Fatalf("pack query: %v", err)
+	}
+	do := func() *dns.Msg {
+		req := httptest.NewRequest(http.MethodPost, "/dns-query", bytes.NewReader(pack))
+		req.Header.Set("Content-Type", "application/dns-message")
+		req.Header.Set("X-Upstreams", dnsAddr)
+		rec := httptest.NewRecorder()
+		s.serveDoH(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		resp := new(dns.Msg)
+		if err := resp.Unpack(rec.Body.Bytes()); err != nil {
+			t.Fatalf("unpack response: %v", err)
+		}
+		return resp
+	}
+
+	for i := 0; i < 2; i++ {
+		resp := do()
+		if len(resp.Answer) != 1 {
+			t.Fatalf("query %d: expected 1 answer, got %d", i, len(resp.Answer))
+		}
+	}
+	s.resolverMu.Lock()
+	size := len(s.resolvers)
+	s.resolverMu.Unlock()
+	if size != 1 {
+		t.Fatalf("expected 1 cached resolver after repeated queries, got %d", size)
 	}
 }

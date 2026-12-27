@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
@@ -59,7 +60,7 @@ func (dd *directDialer) DialContext(ctx context.Context, network, address string
 
 // socks5Dialer connects through a SOCKS5 proxy.
 type socks5Dialer struct {
-	forward proxy.Dialer
+	forward proxy.ContextDialer
 }
 
 func newSocks5Dialer(proxyAddr, user, pass string) (Dialer, error) {
@@ -71,30 +72,38 @@ func newSocks5Dialer(proxyAddr, user, pass string) (Dialer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("socks5: %w", err)
 	}
-	return &socks5Dialer{forward: d}, nil
+	cd, ok := d.(proxy.ContextDialer)
+	if !ok {
+		return nil, fmt.Errorf("socks5: dialer does not support cancellation")
+	}
+	return &socks5Dialer{forward: cd}, nil
 }
 
 func (sd *socks5Dialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	type res struct {
-		c   net.Conn
-		err error
+	// The TCP dial timeout alone does not cover SOCKS negotiation.
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return sd.forward.DialContext(ctx, network, address)
+}
+
+// applyExchangeDeadline bounds reads/writes on raw connections that bypass
+// miekg/dns Client timeout handling (SOCKS5 tunnels and DoT streams) and
+// closes the connection as soon as ctx is cancelled. This prevents goroutines
+// and sockets from leaking forever when an upstream stalls or loses the
+// fastest-response race.
+func applyExchangeDeadline(ctx context.Context, conn net.Conn, timeout time.Duration) func() {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
 	}
-	ch := make(chan res, 1)
-	go func() {
-		c, err := sd.forward.Dial(network, address)
-		ch <- res{c: c, err: err}
-	}()
-	select {
-	case r := <-ch:
-		return r.c, r.err
-	case <-ctx.Done():
-		go func() {
-			if r := <-ch; r.c != nil {
-				r.c.Close()
-			}
-		}()
-		return nil, ctx.Err()
+	deadline := time.Now().Add(timeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
 	}
+	_ = conn.SetDeadline(deadline)
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.Close()
+	})
+	return func() { stop() }
 }
 
 // ---------------------------------------------------------------
@@ -283,18 +292,24 @@ func newDoHUpstream(cfg UpstreamConfig) (*dohUpstream, error) {
 		InsecureSkipVerify: false,
 		ServerName:         hostname,
 	}
+	// Keep-alives stay enabled so resolvers cached by Server reuse their TLS
+	// connections instead of doing a full handshake per DNS query.
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			// net/http can continue dialing after the request was cancelled.
+			ctx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
 			if cfg.DialAddr != "" {
 				return dialer.DialContext(ctx, network, cfg.DialAddr)
 			}
 			return dialer.DialContext(ctx, network, address)
 		},
-		TLSClientConfig:    tlsConfig,
-		MaxIdleConns:       10,
-		IdleConnTimeout:    30 * time.Second,
-		DisableKeepAlives:  true,
-		DisableCompression: true,
+		TLSClientConfig:     tlsConfig,
+		TLSHandshakeTimeout: timeout,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 2,
+		IdleConnTimeout:     30 * time.Second,
+		DisableCompression:  true,
 	}
 
 	client := &http.Client{
@@ -311,7 +326,6 @@ func newDoHUpstream(cfg UpstreamConfig) (*dohUpstream, error) {
 
 func (u *dohUpstream) exchange(ctx context.Context, req *dns.Msg) (*dns.Msg, error) {
 	start := time.Now()
-	defer u.closeIdleConnections()
 
 	pack, err := req.Pack()
 	if err != nil {
@@ -406,7 +420,8 @@ func (u *plainUpstream) exchange(ctx context.Context, req *dns.Msg) (*dns.Msg, e
 			logf("[DNS Resolver] Upstream %s: dial error in %s: %v", u.tag, time.Since(start), err)
 			return nil, fmt.Errorf("dial %s: %w", u.tag, err)
 		}
-		defer conn.Close()
+		stopCancel := applyExchangeDeadline(ctx, conn, 5*time.Second)
+		defer stopCancel()
 
 		dnsConn := &dns.Conn{Conn: conn}
 		defer dnsConn.Close()
@@ -432,7 +447,17 @@ func (u *plainUpstream) exchange(ctx context.Context, req *dns.Msg) (*dns.Msg, e
 		Net:     u.network,
 		Timeout: 5 * time.Second,
 	}
-	resp, _, err := client.ExchangeContext(ctx, req, u.addr)
+	dnsConn, err := client.DialContext(ctx, u.addr)
+	if err != nil {
+		logf("[DNS Resolver] Upstream %s: query error in %s: %v", u.tag, time.Since(start), err)
+		return nil, fmt.Errorf("query %s: %w", u.tag, err)
+	}
+	defer dnsConn.Close()
+
+	stopCancel := context.AfterFunc(ctx, func() { dnsConn.Close() })
+	defer stopCancel()
+
+	resp, _, err := client.ExchangeWithConnContext(ctx, req, dnsConn)
 	if err != nil {
 		logf("[DNS Resolver] Upstream %s: query error in %s: %v", u.tag, time.Since(start), err)
 		return nil, fmt.Errorf("query %s: %w", u.tag, err)
@@ -457,6 +482,7 @@ type tlsUpstream struct {
 	tag     string // display string
 	dialer  Dialer // nil means use direct connection
 	timeout time.Duration
+	rootCAs *x509.CertPool // nil uses system roots; tests inject a private CA
 }
 
 func newTLSUpstream(info AddrInfo, dialer Dialer, timeout time.Duration) *tlsUpstream {
@@ -476,42 +502,40 @@ func newTLSUpstream(info AddrInfo, dialer Dialer, timeout time.Duration) *tlsUps
 func (u *tlsUpstream) exchange(ctx context.Context, req *dns.Msg) (*dns.Msg, error) {
 	start := time.Now()
 
-	var conn net.Conn
-	var err error
-
-	if u.dialer != nil {
-		// Use custom dialer (supports SOCKS5 proxy)
-		conn, err = u.dialer.DialContext(ctx, "tcp", u.addr)
-		if err != nil {
-			logf("[DNS Resolver] Upstream %s: dial error in %s: %v", u.tag, time.Since(start), err)
-			return nil, fmt.Errorf("dial %s: %w", u.tag, err)
-		}
-	} else {
-		// Direct TLS connection
-		dialer := &net.Dialer{Timeout: u.timeout}
-		conn, err = dialer.DialContext(ctx, "tcp", u.addr)
-		if err != nil {
-			logf("[DNS Resolver] Upstream %s: dial error in %s: %v", u.tag, time.Since(start), err)
-			return nil, fmt.Errorf("dial %s: %w", u.tag, err)
-		}
+	// Dial, SOCKS negotiation, TLS and DNS share a single timeout budget.
+	timeout := u.timeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
 	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	dialer := u.dialer
+	if dialer == nil {
+		dialer = newDirectDialer()
+	}
+	conn, err := dialer.DialContext(ctx, "tcp", u.addr)
+	if err != nil {
+		logf("[DNS Resolver] Upstream %s: dial error in %s: %v", u.tag, time.Since(start), err)
+		return nil, fmt.Errorf("dial %s: %w", u.tag, err)
+	}
+	stopCancel := applyExchangeDeadline(ctx, conn, timeout)
+	defer stopCancel()
 
 	// Wrap in TLS
 	tlsConn := tls.Client(conn, &tls.Config{
 		ServerName:         u.host,
 		InsecureSkipVerify: false,
+		RootCAs:            u.rootCAs,
 	})
 	defer tlsConn.Close()
 
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		conn.Close()
 		logf("[DNS Resolver] Upstream %s: TLS handshake error in %s: %v", u.tag, time.Since(start), err)
 		return nil, fmt.Errorf("tls handshake %s: %w", u.tag, err)
 	}
 
 	// Send DNS query over TLS
 	dnsConn := &dns.Conn{Conn: tlsConn}
-	defer dnsConn.Close()
 
 	if err := dnsConn.WriteMsg(req); err != nil {
 		logf("[DNS Resolver] Upstream %s: write error in %s: %v", u.tag, time.Since(start), err)
@@ -542,142 +566,40 @@ func (u *tlsUpstream) String() string { return u.tag }
 func dnsQuery(ctx context.Context, req *dns.Msg, addr string, timeout time.Duration, bootstrapAddrs []string) (*dns.Msg, error) {
 	info := parseUpstreamAddr(addr)
 
-	// Pre-resolve domain to IP via bootstrap DNS for direct connections
-	// (same logic as buildUpstreamFromAddr for upstreams)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	originalHost := info.Host
 	if len(bootstrapAddrs) > 0 && !isIPAddr(info.Host) {
-		switch info.Protocol {
-		case "https":
-			ip, err := resolveHost(info.Host, bootstrapAddrs)
-			if err == nil {
-				logf("[DNS Bootstrap] Fallback DIRECT mode: resolved %s -> %s (dial addr for DoH)", info.Host, ip)
-				info.Host = ip
-			} else {
-				logf("[DNS Bootstrap] Fallback DIRECT mode: failed to resolve %s: %v", info.Host, err)
-			}
-		case "tls":
-			ip, err := resolveHost(info.Host, bootstrapAddrs)
-			if err == nil {
-				logf("[DNS Bootstrap] Fallback DIRECT mode: resolved %s -> %s (dial addr for DoT)", info.Host, ip)
-				info.Host = ip
-			} else {
-				logf("[DNS Bootstrap] Fallback DIRECT mode: failed to resolve %s: %v", info.Host, err)
-			}
-		case "tcp":
-			ip, err := resolveHost(info.Host, bootstrapAddrs)
-			if err == nil {
-				logf("[DNS Bootstrap] Fallback DIRECT mode: resolved %s -> %s (dial addr for TCP)", info.Host, ip)
-				info.Host = ip
-			} else {
-				logf("[DNS Bootstrap] Fallback DIRECT mode: failed to resolve %s: %v", info.Host, err)
-			}
-		default:
-			// UDP
-			ip, err := resolveHost(info.Host, bootstrapAddrs)
-			if err == nil {
-				logf("[DNS Bootstrap] Fallback DIRECT mode: resolved %s -> %s (dial addr for UDP)", info.Host, ip)
-				info.Host = ip
-			} else {
-				logf("[DNS Bootstrap] Fallback DIRECT mode: failed to resolve %s: %v", info.Host, err)
-			}
+		ip, err := resolveHostContext(ctx, info.Host, bootstrapAddrs)
+		if err == nil {
+			info.Host = ip
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
+		} else {
+			logf("[DNS Bootstrap] Failed to resolve %s: %v", info.Host, err)
 		}
 	}
 
-	// Extract original hostname for TLS SNI before we possibly replace info.Host with IP
-	originalHost := info.Host
-
+	// Use the same bounded transports as primary queries. Keep the original
+	// name for TLS verification; only the dial address is an IP.
 	switch info.Protocol {
 	case "https":
-		// DoH query
-		pack, err := req.Pack()
+		cfg := UpstreamConfig{URL: addr, Timeout: int(timeout.Milliseconds())}
+		if info.Host != originalHost {
+			cfg.DialAddr = net.JoinHostPort(info.Host, info.Port)
+		}
+		u, err := newDoHUpstream(cfg)
 		if err != nil {
-			return nil, fmt.Errorf("pack: %w", err)
+			return nil, err
 		}
-
-		dohURL := addr
-		if !strings.HasPrefix(dohURL, "https://") {
-			dohURL = "https://" + dohURL
-		}
-
-		parsedURL, _ := url.Parse(dohURL)
-		hostname := ""
-		if parsedURL != nil {
-			hostname = parsedURL.Hostname()
-		}
-
-		transport := &http.Transport{
-			TLSClientConfig: &tls.Config{
-				ServerName: hostname,
-			},
-			DisableKeepAlives: true,
-		}
-		defer transport.CloseIdleConnections()
-		client := &http.Client{Transport: transport, Timeout: timeout}
-
-		httpReq, err := http.NewRequestWithContext(ctx, "POST", dohURL, bytes.NewReader(pack))
-		if err != nil {
-			return nil, fmt.Errorf("http request: %w", err)
-		}
-		httpReq.Header.Set("Content-Type", "application/dns-message")
-		httpReq.Header.Set("Accept", "application/dns-message")
-
-		httpResp, err := client.Do(httpReq)
-		if err != nil {
-			return nil, fmt.Errorf("http do: %w", err)
-		}
-		defer httpResp.Body.Close()
-
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("http status %d", httpResp.StatusCode)
-		}
-
-		body, err := io.ReadAll(io.LimitReader(httpResp.Body, 65535))
-		if err != nil {
-			return nil, fmt.Errorf("read body: %w", err)
-		}
-
-		resp := new(dns.Msg)
-		if err := resp.Unpack(body); err != nil {
-			return nil, fmt.Errorf("unpack: %w", err)
-		}
-		return resp, nil
-
+		defer u.closeIdleConnections()
+		return u.exchange(ctx, req)
 	case "tls":
-		// DoT query
-		dialer := &net.Dialer{Timeout: timeout}
-		conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(info.Host, info.Port))
-		if err != nil {
-			return nil, fmt.Errorf("dial: %w", err)
-		}
-		defer conn.Close()
-
-		tlsConn := tls.Client(conn, &tls.Config{
-			ServerName: originalHost,
-		})
-		defer tlsConn.Close()
-
-		if err := tlsConn.HandshakeContext(ctx); err != nil {
-			return nil, fmt.Errorf("tls handshake: %w", err)
-		}
-
-		dnsConn := &dns.Conn{Conn: tlsConn}
-		defer dnsConn.Close()
-
-		if err := dnsConn.WriteMsg(req); err != nil {
-			return nil, fmt.Errorf("write: %w", err)
-		}
-		return dnsConn.ReadMsg()
-
-	case "tcp":
-		// TCP query
-		client := &dns.Client{Net: "tcp", Timeout: timeout}
-		resp, _, err := client.ExchangeContext(ctx, req, net.JoinHostPort(info.Host, info.Port))
-		return resp, err
-
+		u := newTLSUpstream(info, nil, timeout)
+		u.host = originalHost
+		return u.exchange(ctx, req)
 	default:
-		// UDP query (default)
-		client := &dns.Client{Net: "udp", Timeout: timeout}
-		resp, _, err := client.ExchangeContext(ctx, req, net.JoinHostPort(info.Host, info.Port))
-		return resp, err
+		return newPlainUpstream(info, nil).exchange(ctx, req)
 	}
 }
 
@@ -699,9 +621,19 @@ var (
 )
 
 // Default TTL for bootstrap DNS cache entries (5 minutes).
-const bootstrapCacheTTL = 5 * time.Minute
+const (
+	bootstrapCacheTTL    = 5 * time.Minute
+	bootstrapCacheMaxLen = 256
+)
 
-// getCachedIP returns a cached IP for the given hostname if it exists and hasn't expired.
+func bootstrapKey(host string, addrs []string) string {
+	if len(addrs) == 0 {
+		return host
+	}
+	return host + "\x00" + strings.Join(addrs, "\x00")
+}
+
+// getCachedIP returns a cached IP for the given key if it hasn't expired.
 func getCachedIP(hostname string) (string, bool) {
 	bsCacheMu.RLock()
 	defer bsCacheMu.RUnlock()
@@ -716,20 +648,32 @@ func getCachedIP(hostname string) (string, bool) {
 	return entry.ip, true
 }
 
-// setCachedIP stores a hostname→IP mapping in the bootstrap cache.
+// setCachedIP stores a hostname→IP mapping in the bootstrap cache,
+// evicting expired entries so the map stays bounded over long runs.
 func setCachedIP(hostname, ip string, ttl time.Duration) {
 	bsCacheMu.Lock()
 	defer bsCacheMu.Unlock()
 
+	now := time.Now()
+	for k, entry := range bsCache {
+		if now.After(entry.expiresAt) {
+			delete(bsCache, k)
+		}
+	}
+	if len(bsCache) >= bootstrapCacheMaxLen {
+		if _, ok := bsCache[hostname]; !ok {
+			return
+		}
+	}
 	bsCache[hostname] = bootstrapCacheEntry{
 		ip:        ip,
-		expiresAt: time.Now().Add(ttl),
+		expiresAt: now.Add(ttl),
 	}
 }
 
 // plainDNSResolve resolves a hostname using bootstrap DNS servers.
 // It does NOT use the system resolver, avoiding DNS loops.
-func plainDNSResolve(hostname string, bootstrapAddrs []string, qtype uint16) (string, error) {
+func plainDNSResolve(ctx context.Context, hostname string, bootstrapAddrs []string, qtype uint16) (string, error) {
 	if len(bootstrapAddrs) == 0 {
 		return "", fmt.Errorf("no bootstrap DNS configured")
 	}
@@ -744,10 +688,13 @@ func plainDNSResolve(hostname string, bootstrapAddrs []string, qtype uint16) (st
 	}
 	logf("[DNS Bootstrap] Resolving %s %s via %v", qtypeStr, hostname, bootstrapAddrs)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	for _, addr := range bootstrapAddrs {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		start := time.Now()
 		resp, err := dnsQuery(ctx, req, addr, 3*time.Second, nil)
 		if err != nil {
@@ -776,13 +723,13 @@ func plainDNSResolve(hostname string, bootstrapAddrs []string, qtype uint16) (st
 // resolveHost resolves a hostname to an IP address using bootstrap DNS.
 // If the host is already an IP, returns it unchanged.
 // Results are cached with a TTL to avoid repeated bootstrap queries.
-func resolveHost(host string, bootstrapAddrs []string) (string, error) {
+func resolveHostContext(ctx context.Context, host string, bootstrapAddrs []string) (string, error) {
 	if net.ParseIP(host) != nil {
 		return host, nil
 	}
 
-	// Check cache first
-	if ip, ok := getCachedIP(host); ok {
+	key := bootstrapKey(host, bootstrapAddrs)
+	if ip, ok := getCachedIP(key); ok {
 		logf("[DNS Bootstrap] Cache hit: %s -> %s", host, ip)
 		return ip, nil
 	}
@@ -791,16 +738,16 @@ func resolveHost(host string, bootstrapAddrs []string) (string, error) {
 		return "", fmt.Errorf("no bootstrap DNS to resolve %s", host)
 	}
 
-	ip, err := plainDNSResolve(host, bootstrapAddrs, dns.TypeA)
+	ip, err := plainDNSResolve(ctx, host, bootstrapAddrs, dns.TypeA)
 	if err != nil {
-		ip, err = plainDNSResolve(host, bootstrapAddrs, dns.TypeAAAA)
+		ip, err = plainDNSResolve(ctx, host, bootstrapAddrs, dns.TypeAAAA)
 		if err != nil {
 			return "", fmt.Errorf("failed to resolve %s: %w", host, err)
 		}
 	}
 
 	// Cache the result
-	setCachedIP(host, ip, bootstrapCacheTTL)
+	setCachedIP(key, ip, bootstrapCacheTTL)
 	logf("[DNS Bootstrap] Cached: %s -> %s (TTL=%s)", host, ip, bootstrapCacheTTL)
 
 	return ip, nil
@@ -824,7 +771,7 @@ func resolveDoHURL(dohURL string, bootstrapAddrs []string) (resolvedURL, sniHost
 		return dohURL, "", nil
 	}
 
-	ip, err := resolveHost(host, bootstrapAddrs)
+	ip, err := resolveHostContext(context.Background(), host, bootstrapAddrs)
 	if err != nil {
 		return "", "", err
 	}
@@ -862,111 +809,38 @@ func WithBootstrap(addrs []string) ResolverOption {
 }
 
 // buildUpstreamFromAddr creates the appropriate upstream type based on the address format.
-func buildUpstreamFromAddr(addr string, dialer Dialer, proxyType, proxyAddr, proxyUser, proxyPass string, bootstrapAddrs []string) (upstream, error) {
+func buildUpstreamFromAddr(ctx context.Context, addr string, dialer Dialer, proxyType, proxyAddr, proxyUser, proxyPass string, bootstrapAddrs []string) (upstream, error) {
 	info := parseUpstreamAddr(addr)
+	originalHost := info.Host
+	if _, direct := dialer.(*directDialer); direct && len(bootstrapAddrs) > 0 && !isIPAddr(info.Host) {
+		ip, err := resolveHostContext(ctx, info.Host, bootstrapAddrs)
+		if err == nil {
+			info.Host = ip
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
+		} else {
+			logf("[DNS Bootstrap] Failed to resolve %s: %v", info.Host, err)
+		}
+	}
 
 	switch info.Protocol {
 	case "https":
-		// DoH upstream
-		cfg := UpstreamConfig{URL: addr}
-
-		// Apply dialer settings if SOCKS5
-		if proxyType == "socks5" {
-			cfg.Proxy = "socks5"
-			cfg.ProxyAddr = proxyAddr
-			cfg.ProxyUser = proxyUser
-			cfg.ProxyPass = proxyPass
+		cfg := UpstreamConfig{URL: addr, Proxy: proxyType, ProxyAddr: proxyAddr, ProxyUser: proxyUser, ProxyPass: proxyPass}
+		if info.Host != originalHost {
+			cfg.DialAddr = net.JoinHostPort(info.Host, info.Port)
 		}
-
-		// DIRECT mode: pre-resolve domain to IP via bootstrap DNS
-		if _, ok := dialer.(*directDialer); ok && len(bootstrapAddrs) > 0 {
-			if !isIPAddr(info.Host) {
-				ip, err := resolveHost(info.Host, bootstrapAddrs)
-				if err == nil {
-					cfg.DialAddr = net.JoinHostPort(ip, info.Port)
-					logf("[DNS Bootstrap] DIRECT mode: resolved %s -> %s (dial addr)", info.Host, cfg.DialAddr)
-				} else {
-					logf("[DNS Bootstrap] DIRECT mode: failed to resolve %s: %v", info.Host, err)
-				}
-			}
-		}
-
 		return newDoHUpstream(cfg)
-
 	case "tls":
-		// DoT upstream
-		timeout := 10 * time.Second
-
-		// DIRECT mode: pre-resolve domain to IP via bootstrap DNS for dialing
-		if _, ok := dialer.(*directDialer); ok && !isIPAddr(info.Host) {
-			if len(bootstrapAddrs) > 0 {
-				ip, err := resolveHost(info.Host, bootstrapAddrs)
-				if err == nil {
-					logf("[DNS Bootstrap] DIRECT mode: resolved %s -> %s (dial addr for DoT)", info.Host, ip)
-					// Store original host for SNI, use IP for dialing
-					originalHost := info.Host
-					info.Host = ip
-					up := newTLSUpstream(info, dialer, timeout)
-					up.host = originalHost // restore original hostname for SNI
-					return up, nil
-				}
-				logf("[DNS Bootstrap] DIRECT mode: failed to resolve %s: %v", info.Host, err)
-			}
-		}
-
-		// For SOCKS5: no pre-resolution needed (proxy resolves remotely)
-		if _, ok := dialer.(*socks5Dialer); ok {
-			logf("[DNS Bootstrap] SOCKS5 mode: skipping bootstrap for %s (proxy remote resolve)", addr)
-		}
-
-		return newTLSUpstream(info, dialer, timeout), nil
-
-	case "tcp":
-		// TCP upstream
-		// DIRECT mode: pre-resolve domain to IP
-		if _, ok := dialer.(*directDialer); ok && !isIPAddr(info.Host) {
-			if len(bootstrapAddrs) > 0 {
-				ip, err := resolveHost(info.Host, bootstrapAddrs)
-				if err == nil {
-					logf("[DNS Bootstrap] DIRECT mode: resolved %s -> %s (dial addr for TCP)", info.Host, ip)
-					info.Host = ip
-				} else {
-					logf("[DNS Bootstrap] DIRECT mode: failed to resolve %s: %v", info.Host, err)
-				}
-			}
-		}
-
-		if _, ok := dialer.(*socks5Dialer); ok {
-			logf("[DNS Bootstrap] SOCKS5 mode: skipping bootstrap for %s (proxy remote resolve)", addr)
-		}
-
-		return newPlainUpstream(info, dialer), nil
-
+		u := newTLSUpstream(info, dialer, 10*time.Second)
+		u.host = originalHost
+		return u, nil
 	default:
-		// UDP upstream (default)
-		// DIRECT mode: must use IP:port (UDP requires IP address)
-		if _, ok := dialer.(*directDialer); ok && !isIPAddr(info.Host) {
-			if len(bootstrapAddrs) > 0 {
-				ip, err := resolveHost(info.Host, bootstrapAddrs)
-				if err == nil {
-					logf("[DNS Bootstrap] DIRECT mode: resolved %s -> %s (dial addr for UDP)", info.Host, ip)
-					info.Host = ip
-				} else {
-					logf("[DNS Bootstrap] DIRECT mode: failed to resolve %s: %v", info.Host, err)
-				}
-			}
-		}
-
-		if _, ok := dialer.(*socks5Dialer); ok {
-			logf("[DNS Bootstrap] SOCKS5 mode: skipping bootstrap for %s (proxy remote resolve)", addr)
-		}
-
 		return newPlainUpstream(info, dialer), nil
 	}
 }
 
 // buildUpstreams creates upstream instances from raw address strings.
-func buildUpstreams(addrs []string, proxyType, proxyAddr, proxyUser, proxyPass string, bootstrapAddrs []string) ([]upstream, error) {
+func buildUpstreams(ctx context.Context, addrs []string, proxyType, proxyAddr, proxyUser, proxyPass string, bootstrapAddrs []string) ([]upstream, error) {
 	var upstreams []upstream
 
 	// Build dialer
@@ -988,7 +862,10 @@ func buildUpstreams(addrs []string, proxyType, proxyAddr, proxyUser, proxyPass s
 			continue
 		}
 
-		up, err := buildUpstreamFromAddr(addr, dialer, proxyType, proxyAddr, proxyUser, proxyPass, bootstrapAddrs)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		up, err := buildUpstreamFromAddr(ctx, addr, dialer, proxyType, proxyAddr, proxyUser, proxyPass, bootstrapAddrs)
 		if err != nil {
 			logf("[DNS Bootstrap] Failed to build upstream %s: %v", addr, err)
 			continue
@@ -1041,8 +918,14 @@ func (r *Resolver) Lookup(ctx context.Context, req *dns.Msg) (*dns.Msg, error) {
 	ch := make(chan result, len(r.upstreams))
 
 	for _, u := range r.upstreams {
+		// Pack mutates the EDNS OPT record. A losing query can still be
+		// packing when Lookup returns, so don't share that record.
+		query := req
+		if req.IsEdns0() != nil {
+			query = req.Copy()
+		}
 		go func(up upstream) {
-			resp, err := up.exchange(ctx, req)
+			resp, err := up.exchange(ctx, query)
 			select {
 			case ch <- result{resp: resp, err: err, upstream: up.String()}:
 			case <-ctx.Done():
@@ -1202,6 +1085,60 @@ func EnsureCert(dir string) (certFile, keyFile string, err error) {
 // DNS Server (HTTPS DoH mode)
 // ---------------------------------------------------------------
 
+const (
+	resolverCacheMaxEntries = 8
+	resolverCacheIdleTTL    = 2 * time.Minute
+)
+
+// resolverCacheKey identifies one DoH resolver configuration received through
+// request headers.
+type resolverCacheKey struct {
+	upstreams string
+	proxyType string
+	proxyAddr string
+	proxyUser string
+	proxyPass string
+	bootstrap string
+	fallback  string
+}
+
+type cachedResolver struct {
+	resolver  *Resolver
+	lastUsed  time.Time
+	expiresAt time.Time // earliest bootstrap expiry; never extended by hits
+}
+
+func (c *cachedResolver) expired(now time.Time) bool {
+	return now.Sub(c.lastUsed) >= resolverCacheIdleTTL || (!c.expiresAt.IsZero() && !now.Before(c.expiresAt))
+}
+
+// A direct resolver embeds IPs at construction time. Rebuild it when the
+// first such IP expires, even if the configuration is continuously in use.
+func bootstrapExpiry(key resolverCacheKey, res *Resolver) (time.Time, bool) {
+	if key.proxyType == "socks5" || len(res.bootstrapAddrs) == 0 {
+		return time.Time{}, true
+	}
+	var earliest time.Time
+	for _, addr := range strings.Split(key.upstreams, ",") {
+		host := parseUpstreamAddr(addr).Host
+		if host == "" || isIPAddr(host) {
+			continue
+		}
+		k := bootstrapKey(host, res.bootstrapAddrs)
+		bsCacheMu.RLock()
+		entry, ok := bsCache[k]
+		bsCacheMu.RUnlock()
+		if !ok || !time.Now().Before(entry.expiresAt) {
+			// A failed bootstrap or a full IP cache must not pin a fallback.
+			return time.Time{}, false
+		}
+		if earliest.IsZero() || entry.expiresAt.Before(earliest) {
+			earliest = entry.expiresAt
+		}
+	}
+	return earliest, true
+}
+
 // Server is a local HTTPS DoH server that forwards queries to the concurrent resolver.
 type Server struct {
 	httpServer *http.Server
@@ -1212,12 +1149,18 @@ type Server struct {
 	logEnabled bool
 	running    bool
 	mu         sync.Mutex
+
+	// Reuse resolvers (and their keep-alive TLS connections) across DoH
+	// requests instead of rebuilding transports for every query.
+	resolverMu      sync.Mutex
+	resolvers       map[resolverCacheKey]*cachedResolver
+	resolversClosed bool
 }
 
 var (
 	dnsLogFile    *os.File
 	dnsLogMu      sync.Mutex
-	dnsLogEnabled bool
+	dnsLogEnabled atomic.Bool
 )
 
 func dnsLogInit(dir string) {
@@ -1251,7 +1194,7 @@ func dnsLogClose() {
 }
 
 func logf(format string, args ...interface{}) {
-	if !dnsLogEnabled {
+	if !dnsLogEnabled.Load() {
 		return
 	}
 	msg := fmt.Sprintf(format, args...)
@@ -1313,9 +1256,15 @@ func buildResolverFromRequest(r *http.Request) (*Resolver, *resolverConfig, erro
 		upstreamAddrs[i] = strings.TrimSpace(upstreamAddrs[i])
 	}
 
-	upstreams, err := buildUpstreams(upstreamAddrs, proxyType, proxyAddr, proxyUser, proxyPass, bootstrapAddrs)
-	if err != nil || len(upstreams) == 0 {
-		return nil, nil, fmt.Errorf("no valid upstreams configured: %w", err)
+	upstreams, err := buildUpstreams(r.Context(), upstreamAddrs, proxyType, proxyAddr, proxyUser, proxyPass, bootstrapAddrs)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := r.Context().Err(); err != nil {
+		return nil, nil, err
+	}
+	if len(upstreams) == 0 {
+		return nil, nil, fmt.Errorf("no valid upstreams configured")
 	}
 
 	var opts []ResolverOption
@@ -1347,6 +1296,112 @@ type resolverConfig struct {
 	proxyAddr string
 }
 
+func resolverCacheKeyFromRequest(r *http.Request) resolverCacheKey {
+	h := r.Header
+	return resolverCacheKey{
+		upstreams: h.Get("X-Upstreams"),
+		proxyType: h.Get("X-Proxy"),
+		proxyAddr: h.Get("X-Proxy-Addr"),
+		proxyUser: h.Get("X-Proxy-User"),
+		proxyPass: h.Get("X-Proxy-Pass"),
+		bootstrap: h.Get("X-Bootstrap-Addrs"),
+		fallback:  h.Get("X-Fallback-Addrs"),
+	}
+}
+
+func noopRelease() {}
+
+// getResolver returns a resolver for the request's configuration, reusing the
+// cached instance and its bounded keep-alive connections when possible.
+// The returned release function is a no-op for cached resolvers; for a
+// resolver built while/after the cache was closed it closes idle connections
+// when the request finishes.
+func (s *Server) getResolver(r *http.Request) (*Resolver, func(), error) {
+	key := resolverCacheKeyFromRequest(r)
+	if key.upstreams == "" {
+		return nil, nil, fmt.Errorf("X-Upstreams header is required")
+	}
+
+	s.resolverMu.Lock()
+	now := time.Now()
+	closed := s.resolversClosed
+	if c := s.resolvers[key]; c != nil && !c.expired(now) {
+		c.lastUsed = now
+		s.resolverMu.Unlock()
+		return c.resolver, noopRelease, nil
+	}
+	s.resolverMu.Unlock()
+
+	res, _, err := buildResolverFromRequest(r)
+	if err != nil {
+		return nil, nil, err
+	}
+	expiresAt, cacheable := bootstrapExpiry(key, res)
+	if closed || !cacheable {
+		return res, res.CloseIdleConnections, nil
+	}
+
+	var victims []*Resolver
+	s.resolverMu.Lock()
+	now = time.Now()
+	if s.resolversClosed {
+		s.resolverMu.Unlock()
+		return res, res.CloseIdleConnections, nil
+	}
+	if s.resolvers == nil {
+		s.resolvers = make(map[resolverCacheKey]*cachedResolver)
+	}
+	for k, c := range s.resolvers {
+		if c.expired(now) {
+			delete(s.resolvers, k)
+			victims = append(victims, c.resolver)
+		}
+	}
+	if c := s.resolvers[key]; c != nil {
+		// Another request cached this config while we were building.
+		c.lastUsed = now
+		victims = append(victims, res)
+		res = c.resolver
+	} else {
+		for len(s.resolvers) >= resolverCacheMaxEntries {
+			var oldestKey resolverCacheKey
+			var oldest *cachedResolver
+			for k, c := range s.resolvers {
+				if oldest == nil || c.lastUsed.Before(oldest.lastUsed) {
+					oldestKey, oldest = k, c
+				}
+			}
+			if oldest == nil {
+				break
+			}
+			delete(s.resolvers, oldestKey)
+			victims = append(victims, oldest.resolver)
+		}
+		s.resolvers[key] = &cachedResolver{resolver: res, lastUsed: now, expiresAt: expiresAt}
+	}
+	s.resolverMu.Unlock()
+
+	for _, v := range victims {
+		if v != res {
+			v.CloseIdleConnections()
+		}
+	}
+	return res, noopRelease, nil
+}
+
+// clearResolvers prevents new cache entries and closes idle connections held
+// by all cached resolvers.
+func (s *Server) clearResolvers() {
+	s.resolverMu.Lock()
+	s.resolversClosed = true
+	cached := s.resolvers
+	s.resolvers = nil
+	s.resolverMu.Unlock()
+	for _, c := range cached {
+		c.resolver.CloseIdleConnections()
+	}
+}
+
 // NewServer creates an HTTPS DoH server bound to the given address.
 func NewServer(addr, certDir string, logEnabled bool) *Server {
 	return &Server{
@@ -1373,9 +1428,13 @@ func (s *Server) Start() error {
 	s.keyFile = keyFile
 
 	if s.logEnabled {
-		dnsLogEnabled = true
+		dnsLogEnabled.Store(true)
 		dnsLogInit(s.certDir)
 	}
+
+	s.resolverMu.Lock()
+	s.resolversClosed = false
+	s.resolverMu.Unlock()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/dns-query", s.serveDoH)
@@ -1388,11 +1447,13 @@ func (s *Server) Start() error {
 		},
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
+		IdleTimeout:  10 * time.Second,
 	}
 
+	server := s.httpServer
 	go func() {
 		logf("[DNS Server] Starting HTTPS server on %s with cert=%s key=%s", s.addr, certFile, keyFile)
-		if err := s.httpServer.ListenAndServeTLS(certFile, keyFile); err != nil && err != http.ErrServerClosed {
+		if err := server.ListenAndServeTLS(certFile, keyFile); err != nil && err != http.ErrServerClosed {
 			logf("[DNS Server] HTTPS error: %v", err)
 		} else {
 			logf("[DNS Server] HTTPS server stopped")
@@ -1415,7 +1476,8 @@ func (s *Server) Stop() error {
 	s.running = false
 	logf("[DNS Server] Stopping HTTPS server on %s", s.addr)
 	dnsLogClose()
-	dnsLogEnabled = false
+	dnsLogEnabled.Store(false)
+	s.clearResolvers()
 	if s.httpServer != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -1501,7 +1563,10 @@ func (s *Server) serveDoH(w http.ResponseWriter, r *http.Request) {
 		logf("[DNS DoH] Query: %s %s (id=%d)", qtypeStr, q.Name, msg.Id)
 	}
 
-	res, _, err := buildResolverFromRequest(r)
+	// Resolver construction can itself perform network I/O (bootstrap DNS).
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	res, release, err := s.getResolver(r.WithContext(ctx))
 	if err != nil {
 		logf("[DNS DoH] Failed to build resolver: %v", err)
 		m := new(dns.Msg)
@@ -1512,10 +1577,7 @@ func (s *Server) serveDoH(w http.ResponseWriter, r *http.Request) {
 		w.Write(packed)
 		return
 	}
-	defer res.CloseIdleConnections()
-
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
+	defer release()
 
 	resp, err := res.Lookup(ctx, msg)
 	elapsed := time.Since(start)
