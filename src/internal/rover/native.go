@@ -4730,6 +4730,11 @@ func appServiceAction(action string) error {
 		if errors.Is(err, errElevationCanceled) {
 			return nil
 		}
+		if err == nil {
+			// 安装命令成功后 launchd/Windows Service 可能还在创建 socket，
+			// 等待就绪再返回，避免紧接着开启 TUN 时误判服务未启动。
+			waitForServiceAvailable(15 * time.Second)
+		}
 		refreshStatus()
 		// Tauri syncs DNS and regenerates config after roverservice:install succeeds.
 		if err == nil {
@@ -4837,8 +4842,10 @@ func appTunMode(enable bool) error {
 	if previous == enable {
 		return nil
 	}
-	if enable && !serviceAvailable() {
-		err := errors.New("启用 TUN 前需要先安装并启动 RoverService")
+	// 对齐 Electron：开启 TUN 只校验 helper 是否已安装（plist / 可执行文件），
+	// 不以 socket 探测为前置条件；服务就绪由安装后的等待保证，配置刷新时再启动内核。
+	if enable && !serviceBinaryInstalled() {
+		err := errors.New("启用 TUN 前需要先安装 RoverService")
 		appendAppEvent(state, "error", "Mode", "开启 TUN 模式失败: "+err.Error())
 		return err
 	}

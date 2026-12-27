@@ -520,6 +520,7 @@ function serviceActionError(action: string, error: unknown) {
   if (/error status \d+|must be run as root|must be run as Administrator/i.test(raw)) {
     return `${label}，请检查系统授权后重试`;
   }
+  if (raw.startsWith("RoverService")) return raw;
   return `${label}：${raw}`;
 }
 

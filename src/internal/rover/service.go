@@ -93,6 +93,25 @@ func serviceAvailable() bool {
 	_, err := (serviceClient{}).request(ctx, http.MethodGet, "/status", nil)
 	return err == nil
 }
+
+// waitForServiceAvailable polls the service socket after install. launchd and
+// the Windows Service Control Manager can return from install/start before the
+// daemon has created its socket, so callers enabling TUN must wait for it.
+func waitForServiceAvailable(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+		_, err := (serviceClient{}).request(ctx, http.MethodGet, "/status", nil)
+		cancel()
+		if err == nil {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
 func serviceStatus() map[string]any {
 	supported := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
 	status := map[string]any{
