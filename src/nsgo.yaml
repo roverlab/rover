@@ -15,6 +15,12 @@ build:
   open: false
   targets: [windows_x64, macos_arm64, linux_x64, web]
 
+apple:
+  info:
+    # Rover does not use one-time-code AutoFill on macOS 26+; only opt in
+    # fields explicitly marked as oneTimeCode to avoid the system helper.
+    NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac: true
+
 # Delegate development and checks to nsgo-tsx; split native release bundles locally.
 plugins:
   roverlab.dev/rover/nsgo-tsx-rover/cmd/nsgo-roverui:
