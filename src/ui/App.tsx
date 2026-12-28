@@ -3,7 +3,7 @@ import { Clipboard } from "nsgo";
 import { TitleBar } from "nsgo/base";
 import { Icon } from "nsgo/ui";
 import roverIcon from "./sidebar-icon.png";
-import { setRuntimePage, nextLiveSnapshot } from "app/rover";
+import { setRuntimePage, nextLiveSnapshot, initialPage } from "app/rover";
 import { logsSearchActive, logsPaused, connectionsPaused } from "./liveState";
 import { Btn, Card, InputBox, Modal, PAGE_BG, PanelTitle, SectionHeader, SelectField, Switch, Text, Toast, isDark, mutedIcon, showToast, toastText } from "./ui";
 import { WorldMap } from "./WorldMapView";
@@ -1237,7 +1237,7 @@ function SettingsPage(props: { data: () => ViewData; onSaved: () => void }) {
 }
 
 function App() {
-  const page = signal<Page>("dashboard");
+  const page = signal<Page>(initialPage() as Page);
   const policies = signal<typeof import("./pages/Policies") | null>(null);
   const workspace = signal<typeof import("./pages/WorkspacePages") | null>(null);
   const live = signal<typeof import("./pages/LivePages") | null>(null);

@@ -30,11 +30,35 @@ func Root(cx *core.Scope, tsxRoot func(*core.Scope) core.Node, trayIcon []byte) 
 	// Keep the native window title aligned with the product name rather than the
 	// framework default (which otherwise appears as "NSGo" on Windows).
 	desktop.SetTitle(cx, "Rover")
+	// 进入托盘（或最小化到后台）2.5 秒后手动触发 GC 并归还 Go 堆空闲页；期间
+	// 回到前台会取消尚未触发的回收。只使用 Go 运行时原生能力，不调用系统内存 API。
+	reclaim := newTrayMemoryReclaimer(trayMemoryReleaseDelay, releaseIdleMemory)
+	cx.Cleanup(reclaim.stop)
+	cx.Effect(func() {
+		background := cx.Env().Lifecycle() == core.LifecycleBackground
+		reclaim.setBackground(background)
+		if background {
+			// The TSX tree is unmounted by the Show below; drop the handler it
+			// registered so the old JS runtime can be collected, and stop
+			// page-driven backend polling for the hidden UI.
+			clearTrayHandler()
+			_ = appSetRuntimePage("hidden")
+		}
+	})
 	if window := cx.CurrentWindow(); window != nil {
 		window.OnClosing(cx, func(event *core.WindowClosing) { event.Cancel(); window.Hide() })
 	}
 	createNativeTray(cx, trayIcon)
-	return tsxRoot(cx)
+	// Hide keeps the native window alive but drops the whole TSX subtree while
+	// in the tray; restoring mounts a fresh TSX runtime. Page state is not
+	// preserved by design.
+	return core.Show{
+		When: func() bool { return cx.Env().Lifecycle() != core.LifecycleBackground },
+		Then: func(scope *core.Scope) core.Node { return tsxRoot(scope) },
+		Else: func(*core.Scope) core.Node {
+			return core.View{Class: "flex-1", TestID: "tray-blank"}
+		},
+	}
 }
 
 // Main runs the native Rover window with the TSX root built by the main package.

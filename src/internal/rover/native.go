@@ -77,6 +77,9 @@ type appState struct {
 	configRunning         bool
 	kernelProbeAt         time.Time
 	skipServiceProbe      bool
+	// lastPage remembers the shell's current navigation page across tray
+	// unmount/remount. It is in-memory only and guarded by mu.
+	lastPage string
 	// testBinaryPlaceholder marks binaryPath as the config.json placeholder
 	// installed by resetTestState so test-mode kernel checks pass without
 	// pretending the file is a runnable sing-box binary for rule-set work.
@@ -4024,6 +4027,9 @@ func appSetRuntimePage(page string) error {
 	if state == nil {
 		return errors.New("运行时尚未初始化")
 	}
+	if validShellPage(page) {
+		state.lastPage = page
+	}
 	// Fixtures supply their own data without a running kernel or background I/O.
 	if state.testMode && !state.testLiveDetails {
 		return nil
@@ -4046,6 +4052,38 @@ func appSetRuntimePage(page string) error {
 		go livePageLoop(ctx, state, page)
 	}
 	return nil
+}
+
+func validShellPage(page string) bool {
+	switch page {
+	case "dashboard", "proxies", "profiles", "logs", "connections", "stats", "policies", "dns", "providers", "settings":
+		return true
+	}
+	return false
+}
+
+// appInitialPage returns the page the freshly mounted shell should show.
+func appInitialPage() string {
+	mu.Lock()
+	state := active
+	defer mu.Unlock()
+	if state != nil && validShellPage(state.lastPage) {
+		return state.lastPage
+	}
+	return "dashboard"
+}
+
+// rememberShellPage records a tray command that chooses a page without the
+// shell mounted.
+func rememberShellPage(page string) {
+	if !validShellPage(page) {
+		return
+	}
+	mu.Lock()
+	if active != nil {
+		active.lastPage = page
+	}
+	mu.Unlock()
 }
 func appAddSubscription(urlText string) error { return appAddNamedSubscription(urlText, "") }
 
@@ -5175,6 +5213,7 @@ func init() {
 		"openProjectWebsite":   appOpenProjectWebsiteAsync,
 		"runtimeAction":        appRuntimeActionAsync,
 		"setRuntimePage":       appSetRuntimePage,
+		"initialPage":          appInitialPage,
 		"serviceAction":        appServiceActionAsync,
 		"systemProxy":          appSystemProxyAsync,
 		"tunMode":              appTunModeAsync,

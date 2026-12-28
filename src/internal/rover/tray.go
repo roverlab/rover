@@ -28,14 +28,57 @@ func appRegisterTrayHandler(_ context.Context, handler func(string)) error {
 	return nil
 }
 
-// dispatchTrayCommand runs the TSX shell's handler for command when mounted.
+// clearTrayHandler drops the shell callback when its TSX runtime is unmounted
+// for the tray, so the old runtime is not retained by Go.
+func clearTrayHandler() {
+	trayCommandHook.mu.Lock()
+	trayCommandHook.fn = nil
+	trayCommandHook.mu.Unlock()
+}
+
+// dispatchTrayCommand runs the TSX shell's handler for command when mounted;
+// otherwise commands that do not depend on view state are handled in Go.
 func dispatchTrayCommand(command string) {
 	trayCommandHook.mu.Lock()
 	fn := trayCommandHook.fn
 	trayCommandHook.mu.Unlock()
 	if fn != nil {
 		fn(command)
+		return
 	}
+	if command == "dashboard" {
+		rememberShellPage("dashboard")
+		return
+	}
+	if mode, ok := strings.CutPrefix(command, "mode:"); ok {
+		switch mode {
+		case "rule", "global", "direct":
+			_ = appSetSetting("dashboard-mode", mode)
+		}
+	}
+}
+
+// copyProxyEnv writes the proxy environment text from the tray without
+// needing the TSX runtime mounted.
+func copyProxyEnv(cx *core.Scope) {
+	if cx == nil {
+		return
+	}
+	cx.SetClipboard(trayProxyEnvText())
+}
+
+func trayProxyEnvText() string {
+	mu.Lock()
+	state := active
+	mu.Unlock()
+	port := "7890"
+	if state != nil && state.db != nil {
+		if value := strings.TrimSpace(state.db.Setting("mixed-port", "7890")); value != "" {
+			port = value
+		}
+	}
+	url := "http://127.0.0.1:" + port
+	return "HTTP_PROXY=" + url + "\nHTTPS_PROXY=" + url + "\nALL_PROXY=socks5://127.0.0.1:" + port
 }
 
 // createNativeTray adds the native tray icon and its menu. On macOS the PNG
@@ -69,7 +112,7 @@ func createNativeTray(cx *core.Scope, icon []byte) *desktop.Tray {
 				{Label: "全局模式", Checked: mode == "global", OnSelect: func() { dispatchTrayCommand("mode:global") }},
 				{Label: "直连模式", Checked: mode == "direct", OnSelect: func() { dispatchTrayCommand("mode:direct") }},
 				{Separator: true},
-				{Label: "复制代理环境变量", OnSelect: func() { dispatchTrayCommand("copy-proxy-env") }},
+				{Label: "复制代理环境变量", OnSelect: func() { copyProxyEnv(cx) }},
 				{Label: "退出", OnSelect: func() { _ = appQuit() }},
 			}
 		},
