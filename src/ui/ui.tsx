@@ -279,7 +279,7 @@ export function DialogLayer(props: { testID: string; backdropStyle: any; childre
     >
       {props.children}
       <If when={isTop() && toastText() !== ""}>
-        <ToastView text={toastText()} />
+        <ToastView />
       </If>
     </Dialog>
   );
@@ -381,20 +381,28 @@ export function EmptyState(props: { icon?: string; title: string; detail: string
   );
 }
 
-function ToastView(props: { text: string }) {
+export const toastText = signal("");
+let toastTimer: any = null;
+export function showToast(text: string) {
+  toastText.set(text);
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastText.set(""), 2600);
+}
+
+function ToastView() {
   return (
     <View testID="toast" style={{ position: "fixed", left: 0, right: 0, bottom: 26, alignItems: "center", zIndex: 300, paddingLeft: 24, paddingRight: 24 }}>
       <View class="rounded-[8px] border border-[rgba(255,255,255,0.08)] bg-[#1d2330] px-3.5 py-2 shadow-[0_10px_28px_rgba(9,14,24,0.24)] dark:border-[rgba(0,0,0,0.08)] dark:bg-[#e8ecf3]" style={{ maxWidth: 540 }}>
-        <Text testID="toast-text" class="text-center text-[12.5px] leading-relaxed text-white dark:text-[#161b24]">{props.text}</Text>
+        <Text testID="toast-text" class="text-center text-[12.5px] leading-relaxed text-white dark:text-[#161b24]">{toastText()}</Text>
       </View>
     </View>
   );
 }
 
-export function Toast(props: { text: string }) {
+export function Toast() {
   return (
-    <If when={modalStack().length === 0 && props.text !== ""}>
-      <ToastView text={props.text} />
+    <If when={modalStack().length === 0 && toastText() !== ""}>
+      <ToastView />
     </If>
   );
 }
@@ -425,14 +433,6 @@ export function StatusDot(props: { on: boolean; tone?: "green" | "gray" | "yello
 
 export function Divider() {
   return <View class="h-3 w-px bg-[#dfe2e8] dark:bg-[rgba(255,255,255,0.1)]" />;
-}
-
-export const toastText = signal("");
-let toastTimer: any = null;
-export function showToast(text: string) {
-  toastText.set(text);
-  if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastText.set(""), 2600);
 }
 
 export type SelectOption = { value: string; label: string; hint?: string };

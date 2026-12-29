@@ -5,7 +5,7 @@ import { Icon } from "nsgo/ui";
 import roverIcon from "./sidebar-icon.png";
 import { setRuntimePage, nextLiveSnapshot, initialPage } from "app/rover";
 import { logsSearchActive, logsPaused, connectionsPaused } from "./liveState";
-import { Btn, Card, InputBox, Modal, PAGE_BG, PanelTitle, SectionHeader, SelectField, Switch, Text, Toast, isDark, mutedIcon, showToast, toastText } from "./ui";
+import { Btn, Card, InputBox, Modal, PAGE_BG, PanelTitle, SectionHeader, SelectField, Switch, Text, Toast, isDark, mutedIcon, showToast } from "./ui";
 import { WorldMap } from "./WorldMapView";
 
 import { allSettings, pageSnapshot, pageSnapshotAsync, setSetting, saveSettings, setRunning, config, networkCheck, networkInterfaces, buildInfo, openDataDirectory, openProjectWebsite, serviceAction, systemProxy, tunMode, exportConfig, importConfig, setAutoLaunch, getAutoLaunch, registerTrayHandler, runtimeAction } from "app/rover";
@@ -1409,7 +1409,7 @@ function App() {
         </View>
         <TitleBar testID="window-titlebar" class="bg-[#f3f4f6] dark:bg-[#0d1015]" style={{ position: "absolute", top: 0, left: 0, right: 0, height: 40 }} />
       </View>
-      <Toast text={toastText()} />
+      <Toast />
     </View>
   );
 }

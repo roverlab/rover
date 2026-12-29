@@ -45,10 +45,20 @@ func Root(cx *core.Scope, tsxRoot func(*core.Scope) core.Node, trayIcon []byte) 
 			_ = appSetRuntimePage("hidden")
 		}
 	})
-	if window := cx.CurrentWindow(); window != nil {
-		window.OnClosing(cx, func(event *core.WindowClosing) { event.Cancel(); window.Hide() })
+	window := cx.CurrentWindow()
+	if window != nil {
+		window.OnClosing(cx, func(event *core.WindowClosing) {
+			event.Cancel()
+			window.Hide()
+			// Align with Electron's macOS close handler: the window goes to
+			// the tray and the app leaves the Dock, leaving only the tray icon.
+			setDockVisible(cx, false)
+		})
 	}
 	createNativeTray(cx, trayIcon)
+	// Electron's activate handler restores both the window and the Dock icon
+	// when the app is reopened from the Dock or launched a second time.
+	desktop.OnReopen(cx, func() { restoreMainWindow(cx, window) })
 	// Hide keeps the native window alive but drops the whole TSX subtree while
 	// in the tray; restoring mounts a fresh TSX runtime. Page state is not
 	// preserved by design.

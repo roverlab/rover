@@ -1,7 +1,7 @@
 import { Clipboard, computed, effect, Overlay, PanResponder, Scroll, signal, View } from "nsgo";
 import { Icon, Spinner } from "nsgo/ui";
 import { snapshot, pageSnapshot, pageSnapshotAsync, runtimeAction, allSettings, setSetting, replaceCollection, deleteCollection, saveSettings, dnsAction, dnsServerRefs, addNamedSubscription, refreshSubscription, profileContent, saveProfileContent, profileNodes, importLocalProfile, chooseFile, downloadRuleProvider, downloadAllProviders, ruleProviderContent, saveRuleProvider, profileOrder, ruleSetGroups as fetchRuleSetGroups, proxyLatency, updateRuleProvider, deleteRuleProvider, ruleProviderOrder } from "app/rover";
-import { AlertDialog, Btn, Card, Chip, ConfirmDialog, Divider, EmptyState, InputBox, Modal, MultiLineServerField, PAGE_BG, PageHeader, RuleSetPickerModal, SearchInput, SelectField, StatusDot, Switch, Text, Toast, isDark, mutedIcon, showToast, toastText } from "../ui";
+import { AlertDialog, Btn, Card, Chip, ConfirmDialog, Divider, EmptyState, InputBox, Modal, MultiLineServerField, PAGE_BG, PageHeader, RuleSetPickerModal, SearchInput, SelectField, StatusDot, Switch, Text, isDark, mutedIcon, showToast } from "../ui";
 import { createAdvancedRuleField, logicalToVisual, visualGroup, visualToLogical, visualRuleCount, type VisualRule } from "./Policies";
 
 type RuleSetGroupData = { groupKey: string; displayName: string; items: Array<Record<string, any>> };
@@ -960,7 +960,6 @@ export function ProfilesPage(props: { items: Array<Record<string, any>> }) {
           }}
         />
       ) : null}
-      <Toast text={toastText()} />
     </View>
   );
 }
@@ -3043,7 +3042,6 @@ export function ProvidersPage(props: { items: Array<Record<string, any>> }) {
           }}
         />
       ) : null}
-      <Toast text={toastText()} />
     </View>
   );
 }

@@ -3833,6 +3833,10 @@ func appResetTestState() error {
 	active.testNetworkCheckCount = 0
 	active.testStats = ""
 	active.configEvents = nil
+	// A fresh test state opens on the default dashboard page; without this the
+	// previously remembered page leaks into the next TSX test and its initial
+	// page assertions wait on the wrong screen.
+	active.lastPage = ""
 	// The kernel start/restart checks require an existing config file and a
 	// binary path. Test mode never launches a process, so a placeholder is enough.
 	if strings.TrimSpace(active.configPath) == "" {

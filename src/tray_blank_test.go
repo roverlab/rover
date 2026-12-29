@@ -13,13 +13,31 @@ import (
 // UI that still works.
 func TestTrayBlankReplacesUI(t *testing.T) {
 	freshState(t)
-	app := nsgotest.Start(t, Root, nsgotest.Size(defaultWindowWidth, defaultWindowHeight))
+	var window *core.Window
+	var app *nsgotest.App
+	if nsgotest.Target() != "" {
+		app = nsgotest.StartApp(t, func(cx *core.Scope) {
+			cx.SetMainView(func(view *core.Scope) core.Node {
+				window = view.CurrentWindow()
+				return Root(view)
+			})
+		}, nsgotest.Size(defaultWindowWidth, defaultWindowHeight))
+	} else {
+		app = nsgotest.Start(t, Root, nsgotest.Size(defaultWindowWidth, defaultWindowHeight))
+	}
 	app.WaitFor("id:dashboard-toggle", 5*time.Second)
 	app.Press("id:nav-settings")
 	app.WaitFor("id:settings-port", 5*time.Second)
 
-	app.SetEnvironment(core.Environment{Lifecycle: core.LifecycleBackground})
-	app.Settle()
+	if nsgotest.Target() != "" {
+		if window == nil {
+			t.Fatal("requires a native window")
+		}
+		app.Post(window.Hide)
+	} else {
+		app.SetEnvironment(core.Environment{Lifecycle: core.LifecycleBackground})
+	}
+	app.WaitFor("id:tray-blank", 5*time.Second)
 	if app.Exists("id:settings-port") {
 		t.Fatal("main UI is still mounted in the tray")
 	}
@@ -27,8 +45,11 @@ func TestTrayBlankReplacesUI(t *testing.T) {
 		t.Fatal("blank tray view is missing")
 	}
 
-	app.SetEnvironment(core.Environment{Lifecycle: core.LifecycleActive})
-	app.Settle()
+	if nsgotest.Target() != "" {
+		app.Post(window.Focus)
+	} else {
+		app.SetEnvironment(core.Environment{Lifecycle: core.LifecycleActive})
+	}
 	app.WaitFor("id:settings-port", 5*time.Second)
 	if app.Exists("id:tray-blank") {
 		t.Fatal("blank tray view is still mounted after restore")

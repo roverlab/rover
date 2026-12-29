@@ -91,13 +91,7 @@ func createNativeTray(cx *core.Scope, icon []byte) *desktop.Tray {
 	// Pair Window.Hide in OnClosing with Focus: OrderFront alone leaves
 	// Window.Visible false even after Windows has shown the native window.
 	window := cx.CurrentWindow()
-	restore := func() {
-		if window != nil {
-			window.Focus()
-		} else {
-			desktop.OrderFront(cx)
-		}
-	}
+	restore := func() { restoreMainWindow(cx, window) }
 	return desktop.NewTray(cx, desktop.TrayOptions{
 		Icon:     icon,
 		Template: runtime.GOOS == "darwin",
@@ -117,6 +111,27 @@ func createNativeTray(cx *core.Scope, icon []byte) *desktop.Tray {
 			}
 		},
 	})
+}
+
+// setDockVisible mirrors Electron's app.dock.show/hide on macOS: closing the
+// window to the tray removes the Dock icon, and showing the window brings it
+// back. Other platforms have no Dock; tests replace it to record calls.
+var setDockVisible = func(cx *core.Scope, visible bool) {
+	if runtime.GOOS == "darwin" {
+		desktop.SetDockVisible(cx, visible)
+	}
+}
+
+// restoreMainWindow brings the hidden main window back, then restores its
+// Dock icon on macOS, matching Electron's tray, activate and second-instance
+// handlers.
+func restoreMainWindow(cx *core.Scope, window *desktop.Window) {
+	if window != nil {
+		window.Focus()
+	} else {
+		desktop.OrderFront(cx)
+	}
+	setDockVisible(cx, true)
 }
 
 // trayCurrentMode reads the mode the same way the snapshot does, so the
